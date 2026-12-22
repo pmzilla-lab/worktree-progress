@@ -1,0 +1,12 @@
+{
+  "name": "worktree-progress",
+  "description": "The worktree-progress mod",
+  "owner": { "name": "worktree-progress contributors" },
+  "plugins": [
+    {
+      "name": "worktree-progress",
+      "source": "./",
+      "description": "A pane with one line per git worktree: stage, agent, progress bar and tasks"
+    }
+  ]
+}

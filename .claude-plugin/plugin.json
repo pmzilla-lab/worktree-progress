@@ -1,0 +1,6 @@
+{
+  "name": "worktree-progress",
+  "version": "0.1.0",
+  "description": "A pane with one line per git worktree: its stage, the agent working on it, a progress bar and the tasks ticked. Read-only.",
+  "author": { "name": "worktree-progress contributors" }
+}

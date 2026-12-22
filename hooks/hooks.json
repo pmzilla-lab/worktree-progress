@@ -1,0 +1,4 @@
+{
+  "description": "The worktree-progress hooks module",
+  "modules": ["./register.js"]
+}
