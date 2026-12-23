@@ -3,17 +3,17 @@
 A Claude Code mod that shows where each git worktree of a repository stands: one line per subject, with its stage, the agent working on it, a progress bar and the tasks ticked.
 
 ```text
-Subject   Stage    Agent     Progress
-login     Review   reviewer  ████████░░  3/4  tasks 3/3  waits for: your answer on the timeout
-search    Code     coder     █████░░░░░  2/4  tasks 2/3
-payments  Spec     -         ███░░░░░░░  1/4  tasks 0/1
-invoices  To do    -         ░░░░░░░░░░  0/4
-shipping  Shipped  -         ██████████  4/4
+Subject   Stage   Agent     Progress
+login     Review  reviewer  ██████░░░░  3/5  tasks 3/3  waits for: your answer on the timeout
+search    Code    coder     ████░░░░░░  2/5  tasks 2/3
+payments  Spec    -         ██░░░░░░░░  1/5  tasks 0/1
+invoices  To do   -         ░░░░░░░░░░  0/5
+shipping  Pushed  -         ██████████  5/5
 ```
 
 The bar counts the stages passed. It says how far a subject is, not how much time is left.
 
-**It only reads.** It runs `git` commands that read, and reads the files listed below. It writes nothing, approves no tool call, calls no model and sends nothing over the network. To check, run `claude plugin validate .` and read the `calls:` line.
+**It only reads.** It runs `git` commands that read, and reads the files listed below and the conversations of the session's own agents, to see which worktree each one works in. It writes nothing, watches or approves no tool call, calls no model and makes no network request. To check, run `claude plugin validate .` and read the `calls:` line.
 
 ## Try it
 
@@ -23,7 +23,7 @@ You need Claude Code 2.1.287 or later and git 2.36 or later. From a clone of thi
 cd "$(sh examples/demo.sh)" && claude --plugin-dir "$OLDPWD"
 ```
 
-Then type `/worktree-progress`. Esc closes the pane. While it is open, it refreshes every 15 seconds. `/worktree-progress text` prints the same table in the conversation, where Claude can read it too.
+Then type `/worktree-progress`. Esc closes the pane. While it is open, it refreshes every 15 seconds. `/worktree-progress text` prints the same table in the conversation, where Claude reads it: branch names and `waiting` texts then go to your model provider like the rest of the conversation.
 
 ## Install it
 
@@ -46,12 +46,14 @@ What a `when` can hold (several must all be true):
 
 | Condition | True when |
 | :- | :- |
-| `"changed": "src/**"` | One of the subject's files matches |
+| `"changed": "src/**"` | The branch changed a file that matches. A list works too, and `!` leaves paths out: `["**", "!docs/**"]` |
 | `"work": true` | The branch has commits of its own, or uncommitted changes |
-| `"tasksDone": true` | Every task is ticked, and there is at least one |
-| `"merged": true` | The branch's own commits are in the base branch |
+| `"tasksDone": true` | Every task is ticked, there is at least one, and the branch has work |
+| `"merged": true` | The latest commit made on the branch is in the base branch, and nothing is uncommitted |
 
-A subject's files are those its branch changed, plus those in a directory named after the branch: `feat/login` owns `openspec/changes/login/`.
+A stage with no `when`, such as `Ready` in the example, is only reached by declaring it (see below).
+
+The tasks counted are those of the checklist in a directory named after the branch, such as `openspec/changes/login/tasks.md` for `feat/login`. Without one, they are those of every checklist the branch changed.
 
 ## Say what git can't know
 
@@ -61,13 +63,14 @@ No git command knows that a subject is in review, or that it waits for you. An a
 { "stage": "Review", "agent": "reviewer", "waiting": "your answer on the timeout" }
 ```
 
-The declared stage wins over the deduced one, except once the branch is merged. The mod can't tell when this file is out of date. To keep it out of commits, add its name to `.git/info/exclude`.
+The declared stage wins over the deduced one, except about a merge: only git says that. The mod can't tell when this file is out of date. To keep it out of commits, add its name to `.git/info/exclude`.
 
 ## What it can't see
 
 - **Agents of other sessions.** The mod sees the subagents and teammates of the session it runs in. For the others, use `.worktree-status.json`.
-- **An agent that names no worktree.** An agent is placed by the directory it runs in, or by the last worktree its tool calls named: a file's path, or the worktree's full path in a command. One that only uses relative paths from the main checkout isn't placed. It is never guessed from its name.
-- **Squash and rebase merges.** The original commits aren't in the base branch, so the subject doesn't show as merged. Remove the worktree, or declare the stage.
+- **An agent that names no worktree.** An agent is placed by the last worktree its tool calls named, in a file's path or a command, else by the only one its brief names, else by the directory it runs in. One that waits, or that looks after several subjects, may have no place. It is never guessed from its name.
+- **Merges that rewrite commits.** After a squash, a rebase on the server or a cherry-pick, the branch's own commits aren't in the base, so the subject doesn't show as merged. The same goes for a branch fetched from elsewhere, or whose reflog has expired. Remove the worktree.
+- **Git's own settings.** `git status` runs the filters set in the repository's `.git/config`. A clone brings none, a copied folder can.
 
 ## Tests
 

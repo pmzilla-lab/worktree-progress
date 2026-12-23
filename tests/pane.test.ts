@@ -21,16 +21,19 @@ test('the pane shows the subject, refreshes while open and rests once closed', a
   on('command.register', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('agent.list', () => ({ value: [{ id: '1', type: 'reviewer', status: 'running', cwd: '/r', startTime: 1, description: '' }] }))
-  on('classic.PostToolUse', () => ({}))
+  // The agent worked before the pane was opened: its conversation still says where
+  on('session.messages', ($, e) => ({
+    value: e.after ? [] : [{ role: 'assistant', text: '', uuid: 'u1', toolUses: [{ tool: 'Read', input: { file_path: '/wt/cart/a.js' } }] }],
+  }))
   on('process.run', ($, e) => {
     argvs.push([...e.argv])
-    const args = e.argv.slice(4).join(' ')
+    const args = e.argv.slice(6).join(' ')
     const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
     if (args.startsWith('worktree list')) return answer(LIST)
     if (args.startsWith('symbolic-ref')) return answer('', 1)
     if (args.startsWith('rev-parse')) return answer('a', args.endsWith('refs/heads/main') ? 0 : 1)
     if (args.startsWith('rev-list')) return answer('2\n')
-    if (args.startsWith('diff')) return answer('tasks.md\0')
+    if (args.startsWith('log')) return answer('tasks.md\0')
     return answer('')
   })
   on('fs.read', ($, e) => (e.path.endsWith('/wt/cart/tasks.md')
@@ -38,7 +41,6 @@ test('the pane shows the subject, refreshes while open and rests once closed', a
     : { deny: 'ENOENT' }))
 
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/r' })
-  await $.classic.PostToolUse({ agent_id: '1', cwd: '/r', tool_name: 'Read', tool_input: { file_path: '/wt/cart/a.js' } })
   await $.command.run({ command: 'worktree-progress', args: '' })
 
   const ui = await $.ui.mount(PANE)
@@ -55,9 +57,9 @@ test('the pane shows the subject, refreshes while open and rests once closed', a
   expect(argvs.length).toBe(before)
 
   // Only git, and only commands that read
-  const reads = ['worktree list', 'symbolic-ref --short', 'rev-parse --verify', 'rev-list --count', 'reflog show', 'status --porcelain', 'ls-files -z', 'diff --name-only']
+  const reads = ['worktree list', 'symbolic-ref --short', 'rev-parse --verify', 'rev-list --count', 'reflog show', 'status --porcelain', 'ls-files -z', 'log --name-only']
   for (const argv of argvs) {
-    expect(argv.slice(0, 2)).toEqual(['git', '--no-optional-locks'])
-    expect(reads).toContain(argv.slice(4, 6).join(' '))
+    expect(argv.slice(0, 5)).toEqual(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-C'])
+    expect(reads).toContain(argv.slice(6, 8).join(' '))
   }
 })

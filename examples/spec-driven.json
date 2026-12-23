@@ -3,9 +3,10 @@
   "tasks": ["openspec/changes/*/tasks.md"],
   "stages": [
     { "name": "To do" },
-    { "name": "Spec", "when": { "changed": "openspec/changes/**" } },
-    { "name": "Code", "when": { "changed": "src/**" } },
+    { "name": "Spec", "when": { "work": true } },
+    { "name": "Code", "when": { "changed": ["**", "!openspec/**", "!docs/**"] } },
     { "name": "Review", "when": { "tasksDone": true } },
-    { "name": "Shipped", "when": { "merged": true } }
+    { "name": "Ready" },
+    { "name": "Pushed", "when": { "merged": true } }
   ]
 }

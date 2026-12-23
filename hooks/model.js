@@ -11,14 +11,43 @@ export const DEFAULTS = {
   ],
 }
 
+// Text from files reaches a terminal, and Claude in text mode: control characters
+// and those that hide or reorder text go, and the length is bounded.
+export function clean(text, max = 200) {
+  const chars = [...String(text).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g, ' ')]
+  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('')
+}
+
 const CONDITIONS = ['changed', 'work', 'tasksDone', 'merged']
 const isText = (value) => typeof value === 'string' && value.trim() !== ''
 
+const isPattern = (value) => isText(value) && value.length <= 200 && value.split('**').length <= 4
+const isPatternList = (value) => Array.isArray(value) && value.length > 0 && value.every(isPattern)
+
+function readStage(stage) {
+  if (!isText(stage?.name)) throw new Error('every stage needs a "name"')
+  const name = clean(stage.name, 30)
+  const when = stage.when ?? {}
+  for (const [key, value] of Object.entries(when)) {
+    if (!CONDITIONS.includes(key)) throw new Error(`unknown condition "${clean(key, 30)}" in stage "${name}"`)
+    if (key === 'changed' ? !isPattern(value) && !isPatternList(value) : value !== true) {
+      throw new Error(`"${key}" in stage "${name}" must be ${key === 'changed' ? 'a path or a list of paths' : 'true'}`)
+    }
+  }
+  return { name, when }
+}
+
 // Returns { config, error }. A broken file never hides the pane: the defaults
-// apply, and the error is shown.
+// apply, and the error is shown. The error never quotes what isn't JSON, since
+// the file could be a link to something else.
 export function parseConfig(text) {
+  let raw
   try {
-    const raw = JSON.parse(text)
+    raw = JSON.parse(text)
+  } catch {
+    return { config: DEFAULTS, error: 'not valid JSON' }
+  }
+  try {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('expected an object')
     const config = { ...DEFAULTS }
     if (raw.base !== undefined) {
@@ -26,21 +55,12 @@ export function parseConfig(text) {
       config.base = raw.base
     }
     if (raw.tasks !== undefined) {
-      if (!Array.isArray(raw.tasks) || !raw.tasks.every(isText)) throw new Error('"tasks" must be a list of paths')
+      if (!isPatternList(raw.tasks)) throw new Error('"tasks" must be a list of paths')
       config.tasks = raw.tasks
     }
     if (raw.stages !== undefined) {
       if (!Array.isArray(raw.stages) || raw.stages.length < 2) throw new Error('"stages" needs at least two stages')
-      for (const stage of raw.stages) {
-        if (!isText(stage?.name)) throw new Error('every stage needs a "name"')
-        for (const [key, value] of Object.entries(stage.when ?? {})) {
-          if (!CONDITIONS.includes(key)) throw new Error(`unknown condition "${key}" in stage "${stage.name}"`)
-          if (key === 'changed' ? !isText(value) : value !== true) {
-            throw new Error(`"${key}" in stage "${stage.name}" must be ${key === 'changed' ? 'a path' : 'true'}`)
-          }
-        }
-      }
-      config.stages = raw.stages
+      config.stages = raw.stages.map(readStage)
     }
     return { config, error: null }
   } catch (error) {
@@ -93,15 +113,42 @@ export function globToRegExp(glob) {
   return new RegExp(`^${source}$`)
 }
 
-export const matches = (path, globs) => globs.some((glob) => globToRegExp(glob).test(path))
+// A path matches when one pattern takes it and no `!pattern` leaves it out.
+export function matches(path, patterns) {
+  const list = [patterns].flat()
+  const hits = (glob) => globToRegExp(glob).test(path)
+  return list.some((glob) => !glob.startsWith('!') && hits(glob)) &&
+    !list.some((glob) => glob.startsWith('!') && hits(glob.slice(1)))
+}
 
-export const subjectOf = (worktree) => (worktree.branch ?? worktree.path).split('/').pop()
+const lastPart = (worktree) => (worktree.branch ?? worktree.path).split('/').pop()
 
-// The files that belong to this worktree's subject: those its branch changed,
-// and those in a directory named after it.
-export function ownFiles(changed, tracked, subject) {
-  const named = tracked.filter((path) => path.split('/').slice(0, -1).includes(subject))
-  return [...new Set([...changed, ...named])]
+// The branch's last part, or the whole branch when two worktrees share it.
+export function subjectOf(worktree, all) {
+  const name = lastPart(worktree)
+  return all.filter((other) => lastPart(other) === name).length > 1 ? (worktree.branch ?? worktree.path) : name
+}
+
+// The checklists of a worktree: those in a directory named after its branch,
+// else those the branch changed.
+export function taskFiles(changed, tracked, worktree, patterns) {
+  const name = lastPart(worktree)
+  const all = [...new Set([...changed, ...tracked])].filter((path) => matches(path, patterns))
+  const named = all.filter((path) => path.split('/').slice(0, -1).includes(name))
+  return named.length > 0 ? named : all.filter((path) => changed.includes(path))
+}
+
+// The latest commit made on the branch itself, from its reflog (`%H %gs`): a new
+// branch has none, a branch only moved along with its base has none either.
+export function lastOwnCommit(reflog) {
+  for (const line of reflog.split('\n')) {
+    const [, oid, action] = /^([0-9a-f]+) (.*)$/.exec(line) ?? []
+    if (!oid) continue
+    if (/^(commit|cherry-pick|revert|am)\b/.test(action) || /^merge .*: Merge made/.test(action)) return oid
+    const onto = /^rebase.*\(finish\): .* onto ([0-9a-f]+)$/.exec(action)?.[1]
+    if (onto && onto !== oid) return oid
+  }
+  return null
 }
 
 export function countTasks(texts) {
@@ -120,28 +167,31 @@ export function countTasks(texts) {
   return { done, total }
 }
 
+export const findStage = (stages, name) =>
+  name ? stages.findIndex((stage) => stage.name.toLowerCase() === name.toLowerCase()) : -1
+
 // The furthest stage whose condition holds. A stage with no `when` is only
 // reached by declaring it, except the first.
 export function stageIndex(stages, facts, declared) {
   const holds = (when) =>
-    (when.changed === undefined || facts.files.some((path) => globToRegExp(when.changed).test(path))) &&
+    (when.changed === undefined || facts.files.some((path) => matches(path, when.changed))) &&
     (!when.work || facts.hasWork) &&
     (!when.merged || facts.isMerged) &&
-    (!when.tasksDone || (facts.tasks.total > 0 && facts.tasks.done === facts.tasks.total))
+    (!when.tasksDone || (facts.hasWork && facts.tasks.total > 0 && facts.tasks.done === facts.tasks.total))
   let found = 0
   stages.forEach((stage, i) => {
     if (stage.when && Object.keys(stage.when).length > 0 && holds(stage.when)) found = i
   })
-  // What was declared wins, except over a merge, which is a fact
+  // What was declared wins, except about a merge, which is a fact
   if (facts.isMerged && stages[found].when?.merged) return found
-  const wanted = stages.findIndex((stage) => stage.name.toLowerCase() === declared?.toLowerCase())
-  return wanted >= 0 ? wanted : found
+  const wanted = findStage(stages, declared)
+  return wanted >= 0 && !stages[wanted].when?.merged ? wanted : found
 }
 
 export function parseDeclared(text) {
   try {
     const raw = JSON.parse(text)
-    const pick = (key) => (isText(raw?.[key]) ? raw[key].trim() : null)
+    const pick = (key) => (isText(raw?.[key]) ? clean(raw[key].trim(), 120) : null)
     return { stage: pick('stage'), agent: pick('agent'), waiting: pick('waiting'), error: null }
   } catch {
     return { stage: null, agent: null, waiting: null, error: 'unreadable .worktree-status.json' }
@@ -156,37 +206,71 @@ export function worktreeAt(path, roots) {
     .sort((a, b) => b.length - a.length)[0]
 }
 
-// What a tool call says about where it acted: the file it named, its command,
-// its directory.
-export function placeOfCall(input, cwd) {
-  const file = input?.file_path ?? input?.notebook_path ?? input?.path
-  return {
-    file: typeof file === 'string' && file.startsWith('/') ? file : null,
-    command: typeof input?.command === 'string' ? input.command.slice(0, 2000) : null,
-    cwd: typeof cwd === 'string' ? cwd : null,
+const isEdge = (char) => char === undefined || !/[\w.-]/.test(char)
+
+// Where `text` first names `path`, on its own and not inside a longer name.
+function indexOfPath(text, path) {
+  for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1)) {
+    const before = text[at - 1]
+    if (isEdge(text[at + path.length]) && isEdge(before) && before !== '/') return at
   }
+  return -1
 }
 
-function worktreeOf(place, roots) {
-  if (place.file) return worktreeAt(place.file, roots)
-  const named = [...roots]
-    .sort((a, b) => b.length - a.length)
-    .find((root) => {
-      const at = place.command?.indexOf(root) ?? -1
-      return at >= 0 && !/[\w.-]/.test(place.command[at + root.length] ?? ' ')
-    })
-  return named ?? (place.cwd ? worktreeAt(place.cwd, roots) : undefined)
-}
-
-// Agent id -> the last subject worktree one of its calls acted in. A look at
-// the main checkout in between doesn't take the agent off its subject.
-export function lastWorktrees(calls, roots, subjects) {
-  const found = new Map()
-  for (const [id, places] of calls) {
-    const root = places.map((place) => worktreeOf(place, roots)).find((path) => subjects.includes(path))
-    if (root) found.set(id, root)
+// The ways to write a worktree's path in a command run from `cwd`.
+function spellings(root, cwd, home) {
+  const found = [root]
+  if (home && root.startsWith(home + '/')) {
+    const rest = root.slice(home.length)
+    found.push('~' + rest, '$HOME' + rest, '${HOME}' + rest)
   }
+  const from = cwd.split('/')
+  const to = root.split('/')
+  let same = 0
+  while (same < Math.min(from.length, to.length) && from[same] === to[same]) same += 1
+  const relative = [...Array(from.length - same).fill('..'), ...to.slice(same)].join('/')
+  if (same > 1 && relative.includes('/')) found.push(relative)
   return found
+}
+
+function firstNamed(text, paths, cwd, home) {
+  let best
+  for (const root of paths) {
+    for (const path of spellings(root, cwd, home)) {
+      const at = indexOfPath(text, path)
+      if (at >= 0 && (!best || at < best.at || (at === best.at && path.length > best.length))) {
+        best = { at, root, length: path.length }
+      }
+    }
+  }
+  return best?.root
+}
+
+// The last subject worktree an agent's messages act in, newest first: the file
+// a tool call names, or a worktree's path in its command. A look at the main
+// checkout in between doesn't take the agent off its subject.
+export function placeFromCalls(messages, roots, subjects, cwd, home) {
+  const paths = subjects.map((subject) => subject.path)
+  for (const message of [...messages].reverse()) {
+    for (const use of [...(message.toolUses ?? [])].reverse()) {
+      const input = use.input ?? {}
+      const file = input.file_path ?? input.notebook_path ?? input.path
+      const root = typeof file === 'string' && file.startsWith('/')
+        ? worktreeAt(file, roots)
+        : typeof input.command === 'string' ? firstNamed(input.command, paths, cwd, home) : undefined
+      if (paths.includes(root)) return root
+    }
+  }
+  return undefined
+}
+
+// The worktree an agent's brief is about, when it names only one, by its path or
+// its branch.
+export function placeFromBrief(text, subjects, cwd, home) {
+  const named = subjects.filter(({ path, branch }) =>
+    spellings(path, cwd, home).some((spelling) => indexOfPath(text, spelling) >= 0) ||
+    (branch?.includes('/') && indexOfPath(text, branch) >= 0))
+  return named.length === 1 ? named[0].path : undefined
 }
 
 const VAGUE = ['general-purpose', 'teammate', 'fork']
@@ -199,11 +283,11 @@ const STATUS_WORD = {
 }
 const isLive = (agent) => ['pending', 'running', 'waiting', 'idle'].includes(agent.status)
 
-// Who is on a worktree. `lastSeen` comes from lastWorktrees; an agent
-// whose calls name no worktree counts where it runs.
+// Who is on a worktree. `places` maps an agent's id to its worktree; an agent
+// with no place counts where it runs.
 // A running agent comes first, then the declared one, then the last to finish.
-export function agentsOn(root, roots, agents, lastSeen, declared = '') {
-  const here = agents.filter((agent) => (lastSeen.get(agent.id) ?? worktreeAt(agent.cwd, roots)) === root)
+export function agentsOn(root, roots, agents, places, declared = '') {
+  const here = agents.filter((agent) => (places.get(agent.id) ?? worktreeAt(agent.cwd, roots)) === root)
   const live = here.filter(isLive)
   if (live.length === 0 && declared) return declared
   const latest = [...here].sort((a, b) => b.startTime - a.startTime).slice(0, 1)
@@ -217,8 +301,6 @@ export function bar(index, count, width = 10) {
   return '█'.repeat(full) + '░'.repeat(width - full)
 }
 
-// Text from files goes to a terminal: drop control characters.
-const clean = (text) => text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
 const fit = (text, width) => {
   const chars = [...clean(text)]
   return chars.length > width ? chars.slice(0, width - 1).join('') + '…' : chars.join('').padEnd(width)
@@ -251,7 +333,7 @@ export function layout(rows, stages, columns) {
     const progress = `${bar(row.index, stages.length)}  ${row.index}/${last}`
     const extra = [
       row.tasks.total > 0 ? `tasks ${row.tasks.done}/${row.tasks.total}` : '',
-      row.waiting ? `waits for: ${clean(row.waiting)}` : '',
+      row.waiting ? `waits for: ${clean(row.waiting, 120)}` : '',
       row.note ? `(${clean(row.note)})` : '',
     ].filter(Boolean)
     if (isWide) {

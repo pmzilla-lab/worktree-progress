@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  DEFAULTS, agentsOn, bar, countTasks, globToRegExp, lastWorktrees, layout, ownFiles, parseConfig,
-  parseStatus, parseWorktrees, placeOfCall, stageIndex,
+  DEFAULTS, agentsOn, bar, clean, countTasks, globToRegExp, lastOwnCommit, layout, matches, parseConfig,
+  parseStatus, parseWorktrees, placeFromBrief, placeFromCalls, stageIndex, subjectOf, taskFiles,
 } from '../hooks/model.js'
 
 const facts = (over = {}) => ({ files: [], tasks: { done: 0, total: 0 }, hasWork: false, isMerged: false, ...over })
@@ -14,15 +14,39 @@ test('stages follow the facts, a declared stage wins, a merge wins over both', (
   expect(stageIndex(stages, facts({ hasWork: true }), 'tasks done')).toBe(2)
   expect(stageIndex(stages, facts({ hasWork: true }), 'nonsense')).toBe(1)
   expect(stageIndex(stages, facts({ isMerged: true }), 'in progress')).toBe(3)
+  // A merge is never taken on someone's word, nor ticked tasks for work
+  expect(stageIndex(stages, facts({ hasWork: true }), 'merged')).toBe(1)
+  expect(stageIndex(stages, facts({ tasks: { done: 2, total: 2 } }))).toBe(0)
 })
 
 test('tasks: numbered lists and capital X count, code fences do not', () => {
   expect(countTasks(['- [x] a\n- [ ] b\n1. [X] c\n```\n- [ ] sample\n```\ntext [ ]'])).toEqual({ done: 2, total: 3 })
 })
 
-test('only the files of the subject count', () => {
+test('the checklist named after the branch comes first, else those it changed', () => {
   const tracked = ['openspec/changes/cart/tasks.md', 'openspec/changes/login/tasks.md']
-  expect(ownFiles(['src/a.js'], tracked, 'cart')).toEqual(['src/a.js', 'openspec/changes/cart/tasks.md'])
+  const { tasks } = DEFAULTS
+  expect(taskFiles([tracked[1]], tracked, { branch: 'feat/cart' }, tasks)).toEqual([tracked[0]])
+  expect(taskFiles([tracked[1]], tracked, { branch: 'feat/other' }, tasks)).toEqual([tracked[1]])
+})
+
+test('a list of patterns can leave paths out', () => {
+  const code = ['**', '!docs/**']
+  expect(matches('src/a.js', code)).toBe(true)
+  expect(matches('docs/a.md', code)).toBe(false)
+})
+
+test('two worktrees with the same last part show their whole branch', () => {
+  const all = [{ branch: 'feat/login' }, { branch: 'fix/login' }, { branch: 'feat/cart' }]
+  expect(all.map((w) => subjectOf(w, all))).toEqual(['feat/login', 'fix/login', 'cart'])
+})
+
+test('the last own commit: none for a new or moved branch, the rebased one after a rebase', () => {
+  expect(lastOwnCommit('aaa branch: Created from main')).toBe(null)
+  expect(lastOwnCommit('bbb merge main: Fast-forward\naaa branch: Created from main')).toBe(null)
+  expect(lastOwnCommit('aaa reset: moving to main\nccc commit: work')).toBe('ccc')
+  expect(lastOwnCommit('ddd rebase (finish): refs/heads/x onto eee\nccc commit: work')).toBe('ddd')
+  expect(lastOwnCommit('eee rebase (finish): refs/heads/x onto eee')).toBe(null)
 })
 
 test('globs', () => {
@@ -43,22 +67,36 @@ test('a broken config falls back to the defaults and says why', () => {
   expect(parseConfig('{').config).toBe(DEFAULTS)
   expect(parseConfig('{"base":"--all"}').error).toContain('base')
   expect(parseConfig('{"stages":[{"name":"a"},{"name":"b","when":{"typo":true}}]}').error).toContain('typo')
+  expect(parseConfig('sk-not-a-real-token').error).toBe('not valid JSON')
+  expect(parseConfig(JSON.stringify({ tasks: ['**/'.repeat(30) + 'a'] })).error).toContain('tasks')
+  const hostile = parseConfig(JSON.stringify({ stages: [{ name: 'a\u001b[2J\nb' }, { name: 'b', when: { 'x\u001b\ny': 1 } }] }))
+  expect(/[\u0000-\u001f]/.test(hostile.error)).toBe(false)
+  const named = parseConfig(JSON.stringify({ stages: [{ name: 'a\u001b[2J\nb' }, { name: 'b' }] }))
+  expect(/[\u0000-\u001f]/.test(named.config.stages[0].name)).toBe(false)
+  expect(clean('a\u202eb\u200bc')).toBe('a b c')
 })
 
 test('an agent is placed by what its calls name, never by its name', () => {
-  const roots = ['/r', '/r/wt/cart', '/r/wt/cart-2']
-  const calls = new Map([
-    ['1', [placeOfCall({ file_path: '/r/README.md' }, '/r'), placeOfCall({ file_path: '/r/wt/cart/a.js' }, '/r')]],
-    ['2', [placeOfCall({ command: 'cd /r/wt/cart-2 && make' }, '/r')]],
-    ['3', [placeOfCall({ command: 'ls' }, '/r')]],
-  ])
-  const seen = lastWorktrees(calls, roots, roots.slice(1))
-  expect([...seen]).toEqual([['1', '/r/wt/cart'], ['2', '/r/wt/cart-2']])
-  const agent = (id: string, type: string, status: string, cwd = '/r') => ({ id, type, status, cwd, description: 'fix cart', startTime: 1 })
+  const roots = ['/home/me/shop', '/home/me/wt/cart', '/home/me/wt/cart-2']
+  const subjects = [{ path: roots[1], branch: 'feat/cart' }, { path: roots[2], branch: 'feat/cart-2' }]
+  const place = (...inputs: object[]) =>
+    placeFromCalls([{ toolUses: inputs.map((input) => ({ input })) }], roots, subjects, roots[0], '/home/me')
+  expect(place({ file_path: '/home/me/wt/cart/a.js' }, { file_path: '/home/me/shop/README.md' })).toBe(roots[1])
+  expect(place({ command: 'cd /home/me/wt/cart-2 && make' })).toBe(roots[2])
+  expect(place({ command: 'cd ../wt/cart-2 && make' })).toBe(roots[2])
+  expect(place({ command: 'git -C ~/wt/cart/ log' })).toBe(roots[1])
+  expect(place({ command: 'cd /home/me/shop && git -C "$HOME/wt/cart" log' })).toBe(roots[1])
+  expect(place({ command: 'echo cart; ls /home/me/wt/cart-3' })).toBe(undefined)
+  expect(placeFromBrief('Fix feat/cart, please.', subjects, roots[0], '/home/me')).toBe(roots[1])
+  expect(placeFromBrief('Compare feat/cart and feat/cart-2', subjects, roots[0], '/home/me')).toBe(undefined)
+
+  const agent = (id: string, type: string, status: string) =>
+    ({ id, type, status, cwd: roots[0], description: 'fix cart', startTime: 1 })
   const agents = [agent('1', 'reviewer', 'waiting'), agent('2', 'general-purpose', 'completed'), agent('3', 'cart', 'running')]
-  expect(agentsOn('/r/wt/cart', roots, agents, seen)).toBe('reviewer waiting')
-  expect(agentsOn('/r/wt/cart-2', roots, agents, seen)).toBe('fix cart finished')
-  expect(agentsOn('/r/wt/cart-2', roots, agents, seen, 'tester')).toBe('tester')
+  const places = new Map([['1', roots[1]], ['2', roots[2]]])
+  expect(agentsOn(roots[1], roots, agents, places)).toBe('reviewer waiting')
+  expect(agentsOn(roots[2], roots, agents, places)).toBe('fix cart finished')
+  expect(agentsOn(roots[2], roots, agents, places, 'tester')).toBe('tester')
 })
 
 test('layout: one line when wide, two when narrow, merged last', () => {
