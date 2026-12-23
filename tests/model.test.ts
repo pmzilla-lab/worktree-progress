@@ -194,3 +194,12 @@ test('an open issue the board says is done counts in its release', () => {
   expect(withBoardDone(release, 'acme/tickets', undefined)).toBe(release)
   expect(parseConfig('{"board":{"project":"acme/1"}}').error).toContain('"waiting" status')
 })
+
+test('a pattern can\'t be made to take forever', () => {
+  expect(parseConfig('{"tasks":["*a*a*a*ab"]}').error).toContain('"tasks"')
+  expect(parseConfig('{"tasks":["**/*.test.*"]}').error).toBe(null)
+  const { tasks } = parseConfig(JSON.stringify({ tasks: ['**/**/**/*a*a*b'] })).config
+  const start = performance.now()
+  expect(matches('a/'.repeat(30) + 'a'.repeat(100), tasks)).toBe(false)
+  expect(performance.now() - start).toBeLessThan(2000)
+})

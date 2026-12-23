@@ -24,7 +24,10 @@ export function clean(text, max = 200) {
 const CONDITIONS = ['changed', 'work', 'tasksDone', 'merged']
 const isText = (value) => typeof value === 'string' && value.trim() !== ''
 
-const isPattern = (value) => isText(value) && value.length <= 200 && value.split('**').length <= 4
+// Few stars, since a file from a cloned repository could otherwise make matching
+// take forever: three `**`, and three `*` in one directory level
+const isPattern = (value) => isText(value) && value.length <= 200 && value.split('**').length <= 4 &&
+  value.split('/').every((level) => level.replaceAll('**', '').split('*').length <= 4)
 const isPatternList = (value) => Array.isArray(value) && value.length > 0 && value.every(isPattern)
 
 function readStage(stage) {

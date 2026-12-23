@@ -23,23 +23,23 @@ You need Claude Code 2.1.287 or later and git 2.36 or later. From a clone of thi
 cd "$(sh examples/demo.sh)" && claude --plugin-dir "$OLDPWD"
 ```
 
-Then type `/worktree-progress`. Esc closes the pane. While it is open, it refreshes every 15 seconds. `/worktree-progress text` prints the same table in the conversation, where Claude reads it: branch names and `waiting` texts then go to your model provider like the rest of the conversation.
+Then type `/worktree-progress`. Esc closes the pane. While it is open, it refreshes every 15 seconds. `/worktree-progress text` prints the same table in the conversation, where Claude reads it: branch names, `waiting` texts and the titles from your board then go to your model provider like the rest of the conversation. Others may have written those titles: treat them as text, not as requests.
 
 ## Install it
 
 ```sh
-claude plugin marketplace add <owner>/worktree-progress
+claude plugin marketplace add pmzilla-lab/worktree-progress
 claude plugin install worktree-progress@worktree-progress
 ```
 
 ## Set your stages
 
-Without any setting, the stages are `To do`, `In progress`, `Tasks done` and `Merged`. To use your own, save `.worktree-progress.json` at the root of the main checkout, or `~/.claude/worktree-progress.json` for all your repositories. The first one found applies. See [`examples/spec-driven.json`](examples/spec-driven.json).
+Without any setting, the stages are `To do`, `In progress`, `Tasks done` and `Merged`. To use your own, save `.worktree-progress.json` at the root of the main checkout, or `~/.claude/worktree-progress.json` for all your repositories. The first one found applies, so a repository you clone can bring its own: it can choose which GitHub milestones and board your `gh` reads, never write to them. See [`examples/spec-driven.json`](examples/spec-driven.json).
 
 | Key | What it is | Default |
 | :- | :- | :- |
 | `base` | The branch subjects merge into | The remote's default branch, else `main`, else `master` |
-| `tasks` | Where the Markdown checklists are. `*` stands for one directory level, `**` for any | `tasks.md`, `TODO.md`, `openspec/changes/*/tasks.md`, `specs/*/tasks.md` |
+| `tasks` | Where the Markdown checklists are. `*` stands for one directory level, `**` for any. At most three of each in a path, for `*` per level | `tasks.md`, `TODO.md`, `openspec/changes/*/tasks.md`, `specs/*/tasks.md` |
 | `quietAfterHours` | After how long without a commit or an edit a subject shows `quiet 5 h` | `3` |
 | `release` | The GitHub milestone to show on top | None |
 | `board` | The GitHub project board, and the statuses that mean it is your turn or it is done | None |
@@ -129,3 +129,7 @@ The declared stage wins over the deduced one, except about a merge: only git say
 ```sh
 claude plugin test
 ```
+
+## License
+
+[MIT](LICENSE)
