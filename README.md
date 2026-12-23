@@ -13,7 +13,7 @@ shipping  Pushed  -         ██████████  5/5
 
 The bar counts the stages passed. It says how far a subject is, not how much time is left.
 
-**It only reads.** It runs `git` commands that read, and reads the files listed below and the conversations of the session's own agents, to see which worktree each one works in. It writes nothing, watches or approves no tool call, calls no model and makes no network request. To check, run `claude plugin validate .` and read the `calls:` line.
+**It only reads.** It runs `git` commands that read, and reads the files listed below and the conversations of the session's own agents, to see which worktree each one works in. It writes nothing, watches or approves no tool call, and calls no model. It makes no network request, unless you [set a release](#show-the-release). To check, run `claude plugin validate .` and read the `calls:` line.
 
 ## Try it
 
@@ -40,6 +40,8 @@ Without any setting, the stages are `To do`, `In progress`, `Tasks done` and `Me
 | :- | :- | :- |
 | `base` | The branch subjects merge into | The remote's default branch, else `main`, else `master` |
 | `tasks` | Where the Markdown checklists are. `*` stands for one directory level, `**` for any | `tasks.md`, `TODO.md`, `openspec/changes/*/tasks.md`, `specs/*/tasks.md` |
+| `quietAfterHours` | After how long without a commit or an edit a subject shows `quiet 5 h` | `3` |
+| `release` | The GitHub milestone to show on top | None |
 | `stages` | At least two, in order. A subject is at the furthest one whose `when` holds | See above |
 
 What a `when` can hold (several must all be true):
@@ -54,6 +56,27 @@ What a `when` can hold (several must all be true):
 A stage with no `when`, such as `Ready` in the example, is only reached by declaring it (see below).
 
 The tasks counted are those of the checklist in a directory named after the branch, such as `openspec/changes/login/tasks.md` for `feat/login`. Without one, they are those of every checklist the branch changed.
+
+## Show the release
+
+To see how far a release is, name the GitHub repository whose milestones hold it:
+
+```json
+{ "release": { "repo": "<owner>/<name>" } }
+```
+
+```text
+Aspen  ███████░░░  71%  45/63 closed  12 days left
+```
+
+The line shows the open milestone that is due first, without the number its title may start with. To choose another, add `"milestone": "Birch"`. It counts closed issues, not effort: a large one weighs as much as a small one, and one closed as not planned counts as closed.
+
+The mod reads the milestones with your own [`gh`](https://cli.github.com), every 30 minutes while the pane is open. The rest of the pane keeps its 15 seconds. Without `gh`, a network or access, a line says so and the rest works.
+
+## Quiet subjects and leftover worktrees
+
+- `quiet 5 h`: no commit and no edit for that long, and no agent of this session at work. A rebase doesn't count as work.
+- `to remove`: the branch is merged, nothing is uncommitted, no agent of this session is on it and the worktree isn't locked. The mod never removes anything. Files that git ignores aren't checked, so look before you remove.
 
 ## Say what git can't know
 

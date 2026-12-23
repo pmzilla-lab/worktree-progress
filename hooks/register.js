@@ -1,20 +1,25 @@
 import {
-  DEFAULTS, agentsOn, clean, countTasks, findStage, lastOwnCommit, layout, parseConfig,
-  parseDeclared, parseStatus, parseWorktrees, placeFromBrief, placeFromCalls, stageIndex, subjectOf,
-  taskFiles,
+  DEFAULTS, agentsOn, clean, countTasks, findStage, hasLiveAgent, lastOwnCommit, lastReflogTime, layout,
+  parseConfig, parseDeclared, parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls,
+  quietFor, releaseLines, stageIndex, subjectOf, taskFiles,
 } from './model.js'
 
 const NAME = 'worktree-progress'
 const CONFIG = '.worktree-progress.json'
 const STATUS = '.worktree-status.json'
 const REFRESH_MS = 15_000
+const RELEASE_MS = 30 * 60_000
+const RELEASE_RETRY_MS = 5 * 60_000
 const AT_ONCE = 4
+const STATS_KEPT = 200
 
 let view = { rows: [], stages: DEFAULTS.stages, problem: 'Reading the worktrees…' }
 // Agent id -> { after, place }: how far its conversation was read, and the
 // worktree it was last seen in
 const followed = new Map()
 let running = null
+// The release as last read, for which setting, and when to read it again
+let release = { key: null, next: 0, value: null, reading: null }
 // Set by each drawing, cleared by each timer tick: a closed pane reads nothing
 let wasDrawn = false
 
@@ -67,7 +72,7 @@ async function readWorktree($, worktree, subject, bases, config) {
   const { path, branch } = worktree
   const [ahead, reflog, status, committed, tracked] = await Promise.all([
     git($, path, ['rev-list', '--count', 'HEAD', '--not', ...bases.refs]),
-    branch ? git($, path, ['reflog', 'show', '--format=%H %gs', `refs/heads/${branch}`, '--']) : '',
+    branch ? git($, path, ['reflog', 'show', '--date=unix', '--format=%H %gd %gs', `refs/heads/${branch}`, '--']) : '',
     git($, path, ['status', '--porcelain', '-z', '--untracked-files=all']),
     // The files of the commits that neither the local nor the remote base has
     git($, path, ['log', '--name-only', '--format=', '-z', 'HEAD', '--not', ...bases.refs]),
@@ -108,7 +113,53 @@ async function readWorktree($, worktree, subject, bases, config) {
     declaredAgent: declared?.agent ?? '',
     waiting: declared?.waiting ?? '',
     note: notes.filter(Boolean).join(', '),
+    isMerged,
+    isLocked: worktree.isLocked,
+    lastWork: isMerged ? null : await lastWork($, path, reflog ?? '', dirty),
   }
+}
+
+// The latest work on a branch: its last commit, or a later change to a file that
+// isn't committed. `null` when neither is known.
+async function lastWork($, path, reflog, dirty) {
+  const committed = lastReflogTime(reflog)
+  const stats = await Promise.all(
+    dirty.slice(0, STATS_KEPT).map((file) => $.fs.stat(`${path}/${file}`).catch(() => null)),
+  )
+  const times = [committed === null ? 0 : committed * 1000, ...stats.map((stat) => stat?.mtimeMs ?? 0)]
+  return Math.max(...times) || null
+}
+
+// The only request that leaves the machine: one GET through the user's own `gh`,
+// and only when a release is set.
+async function readRelease($, { repo, milestone }) {
+  try {
+    const ran = await $.process.run(
+      ['gh', 'api', '--hostname', 'github.com', '--method', 'GET', `repos/${repo}/milestones?state=open&per_page=100`],
+      { timeoutMs: 15_000, env: { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } },
+    )
+    if (ran.exitCode !== 0) throw new Error('gh failed')
+    const found = pickRelease(JSON.parse(ran.stdout), milestone, await $.clock.now())
+    return found ?? { problem: milestone ? `No open milestone "${milestone}" in ${repo}` : `No open milestone in ${repo}` }
+  } catch {
+    return { problem: 'Release not read: gh is missing, offline or has no access' }
+  }
+}
+
+// Starts a read when the last one is old. The pane never waits for it.
+async function followRelease($, wanted) {
+  const key = wanted && JSON.stringify(wanted)
+  const now = await $.clock.now()
+  if (release.key !== key) release = { key, next: 0, value: null, reading: null }
+  if (!wanted || release.reading || now < release.next) return
+  const mine = release
+  mine.reading = readRelease($, wanted).then((value) => {
+    // A failed read keeps what was known, and is tried again sooner
+    if (!value.problem || !mine.value || mine.value.problem) mine.value = value
+    mine.next = now + (value.problem ? RELEASE_RETRY_MS : RELEASE_MS)
+    mine.reading = null
+    $.ui.invalidate('ui.render')
+  })
 }
 
 // Where each agent of the session works, from its own conversation. Only what is
@@ -146,6 +197,7 @@ async function readAll($) {
     const worktrees = parseWorktrees(list)
     const roots = worktrees.map((worktree) => worktree.path)
     const { config, problem } = await readConfig($, roots[0] ?? cwd, home)
+    await followRelease($, config.release)
     const bases = await findBases($, cwd, config.base)
     if (bases === null) {
       view = { rows: [], stages: config.stages, problem: `Base branch not found. Set "base" in ${CONFIG}.` }
@@ -161,7 +213,13 @@ async function readAll($) {
     }
     const agents = await $.agent.list()
     const places = await findPlaces($, agents, roots, subjects, home)
-    for (const row of rows) row.agent = agentsOn(row.path, roots, agents, places, row.declaredAgent)
+    const now = await $.clock.now()
+    for (const row of rows) {
+      const isBusy = hasLiveAgent(row.path, roots, agents, places)
+      row.agent = agentsOn(row.path, roots, agents, places, row.declaredAgent)
+      row.quiet = isBusy ? '' : quietFor(row.lastWork, now, config.quietAfterHours)
+      row.isRemovable = row.isMerged && !row.isLocked && !isBusy
+    }
     view = { rows, stages: config.stages, problem }
   } catch (error) {
     view = { ...view, problem: `Could not refresh: ${error?.message ?? error}` }
@@ -197,7 +255,8 @@ export function register(on) {
     const surfaces = await $.session.surfaces()
     if (e.args.trim() === 'text' || surfaces.length === 0) {
       await refresh($)
-      const lines = layout(view.rows, view.stages, 200).map((line) => line.text.trimEnd())
+      await release.reading
+      const lines = [...releaseLines(release.value, 200), ...layout(view.rows, view.stages, 200)].map((line) => line.text.trimEnd())
       return { text: [view.problem && clean(view.problem, 400), ...(view.problem && view.rows.length === 0 ? [] : ['', ...lines])].filter((l) => l !== null).join('\n') }
     }
     await $.ui.open({ id: NAME, title: 'Worktrees', focus: true, closeOnEscape: true, columns: 90 })
@@ -210,8 +269,12 @@ export function register(on) {
     if (e.requestId !== NAME) return next(e)
     wasDrawn = true
     const { Box, Text } = $.ui.resolve(e)
-    const lines = view.problem && view.rows.length === 0 ? [] : layout(view.rows, view.stages, e.props.bodyColumns)
-    const look = { dim: { dimColor: true }, waiting: { color: 'yellow' }, done: { color: 'green' }, normal: {} }
+    const columns = e.props.bodyColumns
+    const lines = [
+      ...releaseLines(release.value, columns),
+      ...(view.problem && view.rows.length === 0 ? [] : layout(view.rows, view.stages, columns)),
+    ]
+    const look = { dim: { dimColor: true }, waiting: { color: 'yellow' }, done: { color: 'green' }, normal: {}, release: { bold: true } }
     return Box({
       flexDirection: 'column',
       children: [

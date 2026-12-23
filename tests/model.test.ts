@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  DEFAULTS, agentsOn, bar, clean, countTasks, globToRegExp, lastOwnCommit, layout, matches, parseConfig,
-  parseStatus, parseWorktrees, placeFromBrief, placeFromCalls, stageIndex, subjectOf, taskFiles,
+  DEFAULTS, agentsOn, bar, clean, countTasks, globToRegExp, lastOwnCommit, lastReflogTime, layout, matches, parseConfig,
+  parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls, quietFor, releaseLines, stageIndex, subjectOf, taskFiles,
 } from '../hooks/model.js'
 
 const facts = (over = {}) => ({ files: [], tasks: { done: 0, total: 0 }, hasWork: false, isMerged: false, ...over })
@@ -42,11 +42,11 @@ test('two worktrees with the same last part show their whole branch', () => {
 })
 
 test('the last own commit: none for a new or moved branch, the rebased one after a rebase', () => {
-  expect(lastOwnCommit('aaa branch: Created from main')).toBe(null)
-  expect(lastOwnCommit('bbb merge main: Fast-forward\naaa branch: Created from main')).toBe(null)
-  expect(lastOwnCommit('aaa reset: moving to main\nccc commit: work')).toBe('ccc')
-  expect(lastOwnCommit('ddd rebase (finish): refs/heads/x onto eee\nccc commit: work')).toBe('ddd')
-  expect(lastOwnCommit('eee rebase (finish): refs/heads/x onto eee')).toBe(null)
+  expect(lastOwnCommit('aaa x@{5} branch: Created from main')).toBe(null)
+  expect(lastOwnCommit('bbb x@{5} merge main: Fast-forward\naaa x@{5} branch: Created from main')).toBe(null)
+  expect(lastOwnCommit('aaa x@{5} reset: moving to main\nccc x@{5} commit: work')).toBe('ccc')
+  expect(lastOwnCommit('ddd x@{5} rebase (finish): refs/heads/x onto eee\nccc x@{5} commit: work')).toBe('ddd')
+  expect(lastOwnCommit('eee x@{5} rebase (finish): refs/heads/x onto eee')).toBe(null)
 })
 
 test('globs', () => {
@@ -109,4 +109,36 @@ test('layout: one line when wide, two when narrow, merged last', () => {
   expect(layout(rows, DEFAULTS.stages, 50)).toHaveLength(4)
   expect(bar(0, 5)).toBe('░░░░░░░░░░')
   expect(bar(4, 5)).toBe('██████████')
+})
+
+test('quiet counts from the last commit or edit, not from a rebase', () => {
+  const hour = 3_600_000
+  expect(lastReflogTime('b x@{900} rebase (finish): refs/heads/x onto c\na x@{500} commit: work')).toBe(500)
+  expect(lastReflogTime('')).toBe(null)
+  expect(quietFor(0, 2.9 * hour, 3)).toBe('')
+  expect(quietFor(0, 5.5 * hour, 3)).toBe('5 h')
+  expect(quietFor(0, 50 * hour, 3)).toBe('2 d')
+  expect(quietFor(null, 50 * hour, 3)).toBe('')
+})
+
+test('the release: due first, found with or without its number', () => {
+  const now = new Date(2027, 0, 2, 23, 30).getTime()
+  const list = [
+    { title: '03 Cedar', open_issues: 9, closed_issues: 0, due_on: null },
+    { title: '02 Birch', open_issues: 4, closed_issues: 0, due_on: '2027-01-20T08:00:00Z' },
+    { title: '01 Aspen', open_issues: 1, closed_issues: 199, due_on: '2027-01-04T08:00:00Z' },
+  ]
+  expect(pickRelease(list, null, now)).toEqual({ name: 'Aspen', closed: 199, total: 200, daysLeft: 2 })
+  expect(pickRelease(list, 'birch', now)?.name).toBe('Birch')
+  expect(pickRelease(list, 'Oak', now)).toBe(null)
+  expect(pickRelease([], null, now)).toBe(null)
+  const undated = [{ title: '10 J' }, { title: '2 B' }]
+  expect(pickRelease(undated, null, now)?.name).toBe('B')
+  // Not 100% while one is open
+  expect(releaseLines(pickRelease(list, null, now), 80)[0].text).toBe('Aspen  █████████░  99%  199/200 closed  2 days left')
+  expect(releaseLines(pickRelease(list, null, now), 38)[1].text).toBe('  199/200 closed · 2 days left')
+  expect(releaseLines({ name: 'A', closed: 0, total: 0, daysLeft: -1 }, 80)[0].text).toContain('1 day late')
+  expect(releaseLines(null, 80)).toEqual([])
+  expect(parseConfig('{"release":{"repo":"--hostname"}}').error).toContain('repo')
+  expect(parseConfig('{"release":{"repo":"a/../b"}}').error).toContain('repo')
 })

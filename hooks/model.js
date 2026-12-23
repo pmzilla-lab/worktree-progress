@@ -2,6 +2,8 @@
 
 export const DEFAULTS = {
   base: null,
+  quietAfterHours: 3,
+  release: null,
   tasks: ['tasks.md', 'TODO.md', 'openspec/changes/*/tasks.md', 'specs/*/tasks.md'],
   stages: [
     { name: 'To do' },
@@ -58,6 +60,16 @@ export function parseConfig(text) {
       if (!isPatternList(raw.tasks)) throw new Error('"tasks" must be a list of paths')
       config.tasks = raw.tasks
     }
+    if (raw.quietAfterHours !== undefined) {
+      if (!(typeof raw.quietAfterHours === 'number' && raw.quietAfterHours > 0)) throw new Error('"quietAfterHours" must be a number above 0')
+      config.quietAfterHours = raw.quietAfterHours
+    }
+    if (raw.release !== undefined) {
+      const { repo, milestone } = raw.release ?? {}
+      if (!isText(repo) || !/^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(repo)) throw new Error('"release" needs a "repo" such as "owner/name"')
+      if (milestone !== undefined && !isText(milestone)) throw new Error('"milestone" in "release" must be a name')
+      config.release = { repo, milestone: milestone ?? null }
+    }
     if (raw.stages !== undefined) {
       if (!Array.isArray(raw.stages) || raw.stages.length < 2) throw new Error('"stages" needs at least two stages')
       config.stages = raw.stages.map(readStage)
@@ -82,6 +94,7 @@ export function parseWorktrees(text) {
         path: entry.worktree,
         head: entry.HEAD,
         branch: typeof entry.branch === 'string' ? entry.branch.replace(/^refs\/heads\//, '') : null,
+        isLocked: Boolean(entry.locked),
         isUsable: Boolean(entry.worktree) && !entry.bare && !entry.prunable,
       }
     })
@@ -138,17 +151,56 @@ export function taskFiles(changed, tracked, worktree, patterns) {
   return named.length > 0 ? named : all.filter((path) => changed.includes(path))
 }
 
-// The latest commit made on the branch itself, from its reflog (`%H %gs`): a new
+// The latest commit made on the branch itself, from its reflog (`%H %gd %gs`): a new
 // branch has none, a branch only moved along with its base has none either.
 export function lastOwnCommit(reflog) {
   for (const line of reflog.split('\n')) {
-    const [, oid, action] = /^([0-9a-f]+) (.*)$/.exec(line) ?? []
+    const [, oid, action] = /^([0-9a-f]+) \S+ (.*)$/.exec(line) ?? []
     if (!oid) continue
     if (/^(commit|cherry-pick|revert|am)\b/.test(action) || /^merge .*: Merge made/.test(action)) return oid
     const onto = /^rebase.*\(finish\): .* onto ([0-9a-f]+)$/.exec(action)?.[1]
     if (onto && onto !== oid) return oid
   }
   return null
+}
+
+// When the branch was last created or committed to, in seconds. Rebasing or
+// resetting it is housekeeping, not work.
+export function lastReflogTime(reflog) {
+  for (const line of reflog.split('\n')) {
+    const [, time, action] = /^[0-9a-f]+ \S+@\{(\d+)\} (.*)$/.exec(line) ?? []
+    if (time && !/^(rebase|reset)\b/.test(action)) return Number(time)
+  }
+  return null
+}
+
+// "5 h" or "2 d", or '' for a subject that moved recently.
+export function quietFor(lastMs, nowMs, afterHours) {
+  if (lastMs === null) return ''
+  const hours = (nowMs - lastMs) / 3_600_000
+  if (hours < afterHours) return ''
+  return hours < 48 ? `${Math.max(1, Math.floor(hours))} h` : `${Math.floor(hours / 24)} d`
+}
+
+const withoutNumber = (title) => title.normalize('NFC').replace(/^\d{1,3}[\s._-]+(?=\p{L})/u, '')
+const sameName = (a, b) => withoutNumber(a).toLowerCase() === withoutNumber(b).toLowerCase()
+
+// The milestone to show, from GitHub's list of open ones: the one asked for, else
+// the one due first, else the first by title. `null` when there is none.
+export function pickRelease(milestones, wanted, nowMs) {
+  const due = (one) => one.due_on?.slice(0, 10) ?? '9999'
+  const found = milestones
+    .filter((one) => typeof one?.title === 'string' && (!wanted || sameName(one.title, wanted)))
+    .sort((a, b) => due(a).localeCompare(due(b)) || a.title.localeCompare(b.title, 'en', { numeric: true }))[0]
+  if (!found) return null
+  const now = new Date(nowMs)
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  return {
+    name: withoutNumber(found.title),
+    closed: Number(found.closed_issues) || 0,
+    total: (Number(found.closed_issues) || 0) + (Number(found.open_issues) || 0),
+    daysLeft: found.due_on ? Math.round((Date.parse(due(found)) - today) / 86_400_000) : null,
+  }
 }
 
 export function countTasks(texts) {
@@ -283,6 +335,9 @@ const STATUS_WORD = {
 }
 const isLive = (agent) => ['pending', 'running', 'waiting', 'idle'].includes(agent.status)
 
+export const hasLiveAgent = (root, roots, agents, places) =>
+  agents.some((agent) => isLive(agent) && (places.get(agent.id) ?? worktreeAt(agent.cwd, roots)) === root)
+
 // Who is on a worktree. `places` maps an agent's id to its worktree; an agent
 // with no place counts where it runs.
 // A running agent comes first, then the declared one, then the last to finish.
@@ -304,6 +359,26 @@ export function bar(index, count, width = 10) {
 const fit = (text, width) => {
   const chars = [...clean(text)]
   return chars.length > width ? chars.slice(0, width - 1).join('') + '…' : chars.join('').padEnd(width)
+}
+
+const days = (count) => `${count} day${count === 1 ? '' : 's'}`
+
+// The release, or why it isn't there. Rounded down: 100% means all closed.
+export function releaseLines(release, columns) {
+  if (!release) return []
+  if (release.problem) return [{ text: clean(release.problem), tone: 'dim' }]
+  const { closed, total, daysLeft } = release
+  const percent = total > 0 ? Math.floor((closed / total) * 100) : 0
+  const name = clean(release.name, Math.max(8, columns - 18))
+  const when = daysLeft === null ? '' : daysLeft > 0 ? `${days(daysLeft)} left` : daysLeft === 0 ? 'due today' : `${days(-daysLeft)} late`
+  const tone = daysLeft !== null && daysLeft < 0 ? 'waiting' : 'release'
+  const head = `${name}  ${bar(Math.floor(percent / 10), 11)}  ${percent}%`
+  const rest = [`${closed}/${total} closed`, when].filter(Boolean)
+  const one = [head, ...rest].join('  ')
+  const lines = [...one].length <= columns
+    ? [{ text: one, tone }]
+    : [{ text: head, tone }, { text: '  ' + rest.join(' · '), tone: 'dim' }]
+  return [...lines, { text: ' ', tone: 'dim' }]
 }
 
 // Unfinished subjects first, the furthest along on top.
@@ -332,6 +407,8 @@ export function layout(rows, stages, columns) {
     const tone = row.waiting ? 'waiting' : row.index === last ? 'done' : 'normal'
     const progress = `${bar(row.index, stages.length)}  ${row.index}/${last}`
     const extra = [
+      row.quiet ? `quiet ${row.quiet}` : '',
+      row.isRemovable ? 'to remove' : '',
       row.tasks.total > 0 ? `tasks ${row.tasks.done}/${row.tasks.total}` : '',
       row.waiting ? `waits for: ${clean(row.waiting, 120)}` : '',
       row.note ? `(${clean(row.note)})` : '',
