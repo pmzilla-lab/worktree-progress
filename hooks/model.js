@@ -4,6 +4,7 @@ export const DEFAULTS = {
   base: null,
   quietAfterHours: 3,
   release: null,
+  board: null,
   tasks: ['tasks.md', 'TODO.md', 'openspec/changes/*/tasks.md', 'specs/*/tasks.md'],
   stages: [
     { name: 'To do' },
@@ -69,6 +70,16 @@ export function parseConfig(text) {
       if (!isText(repo) || !/^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(repo)) throw new Error('"release" needs a "repo" such as "owner/name"')
       if (milestone !== undefined && !isText(milestone)) throw new Error('"milestone" in "release" must be a name')
       config.release = { repo, milestone: milestone ?? null }
+    }
+    if (raw.board !== undefined) {
+      const { project, field = 'Status', waiting = null, note = null, done = null } = raw.board ?? {}
+      const [, owner, number] = (isText(project) && /^([A-Za-z0-9][\w-]*)\/([1-9]\d{0,8})$/.exec(project)) || []
+      if (!owner) throw new Error('"board" needs a "project" such as "owner/1"')
+      if (waiting === null && done === null) throw new Error('"board" needs a "waiting" status, a "done" status or both')
+      if (![field, waiting ?? 'x', note ?? 'x', done ?? 'x'].every(isText)) {
+        throw new Error('"field", "waiting", "note" and "done" in "board" must be names')
+      }
+      config.board = { owner, number: Number(number), field, waiting, note, done }
     }
     if (raw.stages !== undefined) {
       if (!Array.isArray(raw.stages) || raw.stages.length < 2) throw new Error('"stages" needs at least two stages')
@@ -196,11 +207,78 @@ export function pickRelease(milestones, wanted, nowMs) {
   const now = new Date(nowMs)
   const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
   return {
+    title: found.title,
     name: withoutNumber(found.title),
     closed: Number(found.closed_issues) || 0,
     total: (Number(found.closed_issues) || 0) + (Number(found.open_issues) || 0),
     daysLeft: found.due_on ? Math.round((Date.parse(due(found)) - today) / 86_400_000) : null,
   }
+}
+
+// One page of a GitHub project board. It is a query: it can't change anything.
+export const BOARD_QUERY = `query($owner: String!, $number: Int!, $field: String!, $note: String!, $hasNote: Boolean!, $after: String) {
+  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
+    field(name: $field) { ... on ProjectV2SingleSelectField { options { name } } }
+    items(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        content {
+          ... on Issue { title closed milestone { title } repository { nameWithOwner } }
+          ... on PullRequest { title closed }
+          ... on DraftIssue { title }
+        }
+        status: fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } }
+        note: fieldValueByName(name: $note) @include(if: $hasNote) { ... on ProjectV2ItemFieldTextValue { text } }
+      }
+    }
+  } } }
+}`
+
+const sameText = (a, b) => a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase()
+
+// Reads one page: { waiting, done, after } where `after` is the next page's
+// cursor, or { problem }. A status the board doesn't have is said, not shown as
+// "nothing". `done` holds the issues still open though their status says done.
+export function parseBoard(answer, wanted) {
+  const { owner, number, field } = wanted
+  const board = answer?.data?.repositoryOwner?.projectV2
+  if (!board) return { problem: `Board not read: no project ${number} for ${owner}, or no access to it` }
+  const options = board.field?.options
+  if (!options) return { problem: `Board not read: it has no "${field}" list` }
+  const missing = [wanted.waiting, wanted.done].find((name) => name && !options.some((option) => sameText(option.name, name)))
+  if (missing) return { problem: `Board not read: it has no status "${missing}"` }
+  const open = board.items.nodes.filter((item) => item?.status?.name && !item.content?.closed)
+  const having = (name) => (name ? open.filter((item) => sameText(item.status.name, name)) : [])
+  return {
+    waiting: having(wanted.waiting).map((item) => ({
+      title: item.content?.title ?? 'An item you have no access to',
+      note: item.note?.text?.trim() ?? '',
+      since: Date.parse(item.status.updatedAt) || null,
+    })),
+    done: having(wanted.done)
+      .filter((item) => item.content?.milestone)
+      .map(({ content }) => ({ repo: content.repository.nameWithOwner, milestone: content.milestone.title })),
+    after: board.items.pageInfo.hasNextPage ? board.items.pageInfo.endCursor : null,
+  }
+}
+
+// GitHub counts closed issues only: this adds those the board says are done.
+export function withBoardDone(release, repo, done) {
+  if (!release || release.problem || !done) return release
+  const more = done.filter((one) => one.milestone === release.title && sameText(one.repo, repo)).length
+  return { ...release, closed: Math.min(release.total, release.closed + more), word: 'done' }
+}
+
+// What the person has to do, oldest first. Items that wait for the same thing
+// make one entry.
+export function groupWaiting(items) {
+  const groups = new Map()
+  for (const { title, note, since } of [...items].sort((a, b) => (a.since ?? 0) - (b.since ?? 0))) {
+    const known = groups.get(note)
+    if (note && known) known.titles.push(title)
+    else groups.set(note || Symbol(title), { text: note || title, titles: note ? [title] : [], since })
+  }
+  return [...groups.values()]
 }
 
 export function countTasks(texts) {
@@ -363,22 +441,54 @@ const fit = (text, width) => {
 
 const days = (count) => `${count} day${count === 1 ? '' : 's'}`
 
-// The release, or why it isn't there. Rounded down: 100% means all closed.
+// The release, or why it isn't there. Rounded down: 100% means all of them.
 export function releaseLines(release, columns) {
   if (!release) return []
   if (release.problem) return [{ text: clean(release.problem), tone: 'dim' }]
-  const { closed, total, daysLeft } = release
+  const { closed, total, daysLeft, word = 'closed' } = release
   const percent = total > 0 ? Math.floor((closed / total) * 100) : 0
   const name = clean(release.name, Math.max(8, columns - 18))
   const when = daysLeft === null ? '' : daysLeft > 0 ? `${days(daysLeft)} left` : daysLeft === 0 ? 'due today' : `${days(-daysLeft)} late`
   const tone = daysLeft !== null && daysLeft < 0 ? 'waiting' : 'release'
-  const head = `${name}  ${bar(Math.floor(percent / 10), 11)}  ${percent}%`
-  const rest = [`${closed}/${total} closed`, when].filter(Boolean)
+  const head = `${name}  ${bar(percent > 0 ? Math.max(1, Math.floor(percent / 10)) : 0, 11)}  ${percent}%`
+  const rest = [`${closed}/${total} ${word}`, when].filter(Boolean)
   const one = [head, ...rest].join('  ')
   const lines = [...one].length <= columns
     ? [{ text: one, tone }]
     : [{ text: head, tone }, { text: '  ' + rest.join(' · '), tone: 'dim' }]
   return [...lines, { text: ' ', tone: 'dim' }]
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// "13:18" today, "21 Dec" before.
+export function shortTime(ms, nowMs) {
+  const at = new Date(ms)
+  return at.toDateString() === new Date(nowMs).toDateString()
+    ? [at.getHours(), at.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':')
+    : `${at.getDate()} ${MONTHS[at.getMonth()]}`
+}
+
+const WAITING_SHOWN = 6
+
+// What waits for the person: nothing when nothing does, one line when the list
+// can't be read. An old list says how old it is.
+export function waitingLines(waiting, columns, nowMs) {
+  if (!waiting) return []
+  const blank = { text: ' ', tone: 'dim' }
+  if (waiting.problem && !waiting.groups) return [{ text: clean(waiting.problem), tone: 'waiting' }, blank]
+  const { groups, readAt, problem } = waiting
+  if (groups.length === 0 && !problem) return []
+  const lines = [{ text: `Waiting for you (${groups.length})`, tone: 'release' }]
+  if (problem) lines.push({ text: `  as of ${shortTime(readAt, nowMs)}. ${clean(problem)}`, tone: 'dim' })
+  for (const { text, titles, since } of groups.slice(0, WAITING_SHOWN)) {
+    const when = since === null ? '' : `  since ${shortTime(since, nowMs)}`
+    lines.push({ text: `  ${clean(text, Math.max(8, columns - 2 - when.length))}${when}`, tone: 'waiting' })
+    for (const title of titles.slice(0, 3)) lines.push({ text: `    ${clean(title, Math.max(8, columns - 4))}`, tone: 'dim' })
+    if (titles.length > 3) lines.push({ text: `    and ${titles.length - 3} more`, tone: 'dim' })
+  }
+  if (groups.length > WAITING_SHOWN) lines.push({ text: `  and ${groups.length - WAITING_SHOWN} more`, tone: 'dim' })
+  return [...lines, blank]
 }
 
 // Unfinished subjects first, the furthest along on top.

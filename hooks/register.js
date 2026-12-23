@@ -1,7 +1,7 @@
 import {
-  DEFAULTS, agentsOn, clean, countTasks, findStage, hasLiveAgent, lastOwnCommit, lastReflogTime, layout,
-  parseConfig, parseDeclared, parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls,
-  quietFor, releaseLines, stageIndex, subjectOf, taskFiles,
+  BOARD_QUERY, DEFAULTS, agentsOn, clean, countTasks, findStage, groupWaiting, hasLiveAgent, lastOwnCommit, lastReflogTime, layout,
+  parseBoard, parseConfig, parseDeclared, parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls,
+  quietFor, releaseLines, stageIndex, subjectOf, taskFiles, waitingLines, withBoardDone,
 } from './model.js'
 
 const NAME = 'worktree-progress'
@@ -10,6 +10,8 @@ const STATUS = '.worktree-status.json'
 const REFRESH_MS = 15_000
 const RELEASE_MS = 30 * 60_000
 const RELEASE_RETRY_MS = 5 * 60_000
+const BOARD_MS = 3 * 60_000
+const BOARD_PAGES = 20
 const AT_ONCE = 4
 const STATS_KEPT = 200
 
@@ -20,6 +22,8 @@ const followed = new Map()
 let running = null
 // The release as last read, for which setting, and when to read it again
 let release = { key: null, next: 0, value: null, reading: null }
+// The same for the project board
+let board = { key: null, next: 0, value: null, reading: null }
 // Set by each drawing, cleared by each timer tick: a closed pane reads nothing
 let wasDrawn = false
 
@@ -130,13 +134,15 @@ async function lastWork($, path, reflog, dirty) {
   return Math.max(...times) || null
 }
 
-// The only request that leaves the machine: one GET through the user's own `gh`,
-// and only when a release is set.
+// The only two requests that leave the machine go through the user's own `gh`, and
+// only read: a GET when a release is set, a GraphQL query when a board is.
+const GH_ENV = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }
+
 async function readRelease($, { repo, milestone }) {
   try {
     const ran = await $.process.run(
       ['gh', 'api', '--hostname', 'github.com', '--method', 'GET', `repos/${repo}/milestones?state=open&per_page=100`],
-      { timeoutMs: 15_000, env: { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } },
+      { timeoutMs: 15_000, env: GH_ENV },
     )
     if (ran.exitCode !== 0) throw new Error('gh failed')
     const found = pickRelease(JSON.parse(ran.stdout), milestone, await $.clock.now())
@@ -147,16 +153,62 @@ async function readRelease($, { repo, milestone }) {
 }
 
 // Starts a read when the last one is old. The pane never waits for it.
-async function followRelease($, wanted) {
+async function followRelease($, wanted, everyMs) {
   const key = wanted && JSON.stringify(wanted)
   const now = await $.clock.now()
   if (release.key !== key) release = { key, next: 0, value: null, reading: null }
   if (!wanted || release.reading || now < release.next) return
   const mine = release
   mine.reading = readRelease($, wanted).then((value) => {
+    if (!value.problem) value.repo = wanted.repo
     // A failed read keeps what was known, and is tried again sooner
     if (!value.problem || !mine.value || mine.value.problem) mine.value = value
-    mine.next = now + (value.problem ? RELEASE_RETRY_MS : RELEASE_MS)
+    mine.next = now + (value.problem ? RELEASE_RETRY_MS : everyMs)
+    mine.reading = null
+    $.ui.invalidate('ui.render')
+  })
+}
+
+async function readBoard($, wanted) {
+  const { owner, number, field, note } = wanted
+  const waiting = []
+  const done = []
+  let after = null
+  try {
+    for (let page = 0; page < BOARD_PAGES; page += 1) {
+      const ran = await $.process.run(
+        ['gh', 'api', 'graphql', '--hostname', 'github.com', '-f', `query=${BOARD_QUERY}`,
+          '-f', `owner=${owner}`, '-F', `number=${number}`, '-f', `field=${field}`,
+          '-f', `note=${note ?? ''}`, '-F', `hasNote=${note !== null}`, ...(after ? ['-f', `after=${after}`] : [])],
+        { timeoutMs: 15_000, env: GH_ENV },
+      )
+      if (/INSUFFICIENT_SCOPES|required scopes/i.test(ran.stdout + ran.stderr)) {
+        return { problem: 'Board not read: gh may not read boards. Run: gh auth refresh -s read:project' }
+      }
+      if (ran.exitCode !== 0 && !/NOT_FOUND/.test(ran.stdout)) throw new Error('gh failed')
+      const read = parseBoard(JSON.parse(ran.stdout), wanted)
+      if (read.problem) return read
+      waiting.push(...read.waiting)
+      done.push(...read.done)
+      after = read.after
+      if (!after) return { groups: groupWaiting(waiting), done: wanted.done && done, readAt: await $.clock.now() }
+    }
+    return { problem: `Board not read: the board has more than ${BOARD_PAGES * 100} items` }
+  } catch {
+    return { problem: 'Board not read: gh is missing, offline or has no access' }
+  }
+}
+
+async function followBoard($, wanted) {
+  const key = wanted && JSON.stringify(wanted)
+  const now = await $.clock.now()
+  if (board.key !== key) board = { key, next: 0, value: null, reading: null }
+  if (!wanted || board.reading || now < board.next) return
+  const mine = board
+  mine.reading = readBoard($, wanted).then((value) => {
+    // A failed read keeps the last list, with its time and the reason
+    mine.value = value.problem && mine.value?.groups ? { ...mine.value, problem: value.problem } : value
+    mine.next = now + BOARD_MS
     mine.reading = null
     $.ui.invalidate('ui.render')
   })
@@ -197,7 +249,8 @@ async function readAll($) {
     const worktrees = parseWorktrees(list)
     const roots = worktrees.map((worktree) => worktree.path)
     const { config, problem } = await readConfig($, roots[0] ?? cwd, home)
-    await followRelease($, config.release)
+    await followRelease($, config.release, config.board?.done ? BOARD_MS : RELEASE_MS)
+    await followBoard($, config.board)
     const bases = await findBases($, cwd, config.base)
     if (bases === null) {
       view = { rows: [], stages: config.stages, problem: `Base branch not found. Set "base" in ${CONFIG}.` }
@@ -225,6 +278,8 @@ async function readAll($) {
     view = { ...view, problem: `Could not refresh: ${error?.message ?? error}` }
   }
 }
+
+const shownRelease = () => withBoardDone(release.value, release.value?.repo, board.value?.done)
 
 // One read at a time: whoever asks during one waits for it.
 function refresh($) {
@@ -255,8 +310,8 @@ export function register(on) {
     const surfaces = await $.session.surfaces()
     if (e.args.trim() === 'text' || surfaces.length === 0) {
       await refresh($)
-      await release.reading
-      const lines = [...releaseLines(release.value, 200), ...layout(view.rows, view.stages, 200)].map((line) => line.text.trimEnd())
+      await Promise.all([release.reading, board.reading])
+      const lines = [...waitingLines(board.value, 200, await $.clock.now()), ...releaseLines(shownRelease(), 200), ...layout(view.rows, view.stages, 200)].map((line) => line.text.trimEnd())
       return { text: [view.problem && clean(view.problem, 400), ...(view.problem && view.rows.length === 0 ? [] : ['', ...lines])].filter((l) => l !== null).join('\n') }
     }
     await $.ui.open({ id: NAME, title: 'Worktrees', focus: true, closeOnEscape: true, columns: 90 })
@@ -271,7 +326,8 @@ export function register(on) {
     const { Box, Text } = $.ui.resolve(e)
     const columns = e.props.bodyColumns
     const lines = [
-      ...releaseLines(release.value, columns),
+      ...waitingLines(board.value, columns, await $.clock.now()),
+      ...releaseLines(shownRelease(), columns),
       ...(view.problem && view.rows.length === 0 ? [] : layout(view.rows, view.stages, columns)),
     ]
     const look = { dim: { dimColor: true }, waiting: { color: 'yellow' }, done: { color: 'green' }, normal: {}, release: { bold: true } }

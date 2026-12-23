@@ -13,7 +13,7 @@ shipping  Pushed  -         ██████████  5/5
 
 The bar counts the stages passed. It says how far a subject is, not how much time is left.
 
-**It only reads.** It runs `git` commands that read, and reads the files listed below and the conversations of the session's own agents, to see which worktree each one works in. It writes nothing, watches or approves no tool call, and calls no model. It makes no network request, unless you [set a release](#show-the-release). To check, run `claude plugin validate .` and read the `calls:` line.
+**It only reads.** It runs `git` commands that read, and reads the files listed below and the conversations of the session's own agents, to see which worktree each one works in. It writes nothing, watches or approves no tool call, and calls no model. It makes no network request, unless you [set a release](#show-the-release) or [a board](#show-what-waits-for-you). To check, run `claude plugin validate .` and read the `calls:` line.
 
 ## Try it
 
@@ -42,6 +42,7 @@ Without any setting, the stages are `To do`, `In progress`, `Tasks done` and `Me
 | `tasks` | Where the Markdown checklists are. `*` stands for one directory level, `**` for any | `tasks.md`, `TODO.md`, `openspec/changes/*/tasks.md`, `specs/*/tasks.md` |
 | `quietAfterHours` | After how long without a commit or an edit a subject shows `quiet 5 h` | `3` |
 | `release` | The GitHub milestone to show on top | None |
+| `board` | The GitHub project board, and the statuses that mean it is your turn or it is done | None |
 | `stages` | At least two, in order. A subject is at the furthest one whose `when` holds | See above |
 
 What a `when` can hold (several must all be true):
@@ -71,7 +72,35 @@ Aspen  ███████░░░  71%  45/63 closed  12 days left
 
 The line shows the open milestone that is due first, without the number its title may start with. To choose another, add `"milestone": "Birch"`. It counts closed issues, not effort: a large one weighs as much as a small one, and one closed as not planned counts as closed.
 
-The mod reads the milestones with your own [`gh`](https://cli.github.com), every 30 minutes while the pane is open. The rest of the pane keeps its 15 seconds. Without `gh`, a network or access, a line says so and the rest works.
+If your issues stay open once finished, and a board status says so, add it: `"board": { "project": "<owner>/1", "done": "Delivered" }`. An open issue with that status then counts too, and the line says `45/63 done`.
+
+The mod reads the milestones with your own [`gh`](https://cli.github.com), every 30 minutes while the pane is open, or every 3 with a `done` status. The rest of the pane keeps its 15 seconds. Without `gh`, a network or access, a line says so and the rest works.
+
+## Show what waits for you
+
+If your work is on a GitHub project board with a status that means it is your turn, name both:
+
+```json
+{ "board": { "project": "<owner>/1", "waiting": "Waiting for me", "note": "Expected" } }
+```
+
+```text
+Waiting for you (2)
+  Choose the colour of the header  since 21 Dec
+    Redesign the home page
+  Run the migration  since 13:18
+    Add delivery dates
+    Archive old orders
+```
+
+- `project` is the owner and the number at the end of the board's address, for an organization or a person.
+- `note`, optional, is a text field of the board that says what is expected. Items that expect the same thing make one entry. Without it, the entry is the item's title.
+- `done`, optional, is the status that means an issue is finished. See [the release](#show-the-release).
+- `field` is the board's list that holds the statuses, `Status` by default.
+
+The oldest comes first, and "since" is when the item took that status. Closed items are left out. The section is gone when nothing waits.
+
+The mod reads the board with your own `gh`, every 3 minutes while the pane is open. Your token needs to read boards: if it can't, a line says so and gives the command, `gh auth refresh -s read:project`. If a read fails later, the last list stays, with its time. It is as true as the board: it can't tell that someone forgot to move an item.
 
 ## Quiet subjects and leftover worktrees
 

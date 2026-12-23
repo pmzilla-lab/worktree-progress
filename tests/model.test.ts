@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   DEFAULTS, agentsOn, bar, clean, countTasks, globToRegExp, lastOwnCommit, lastReflogTime, layout, matches, parseConfig,
   parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls, quietFor, releaseLines, stageIndex, subjectOf, taskFiles,
+  groupWaiting, parseBoard, waitingLines, withBoardDone,
 } from '../hooks/model.js'
 
 const facts = (over = {}) => ({ files: [], tasks: { done: 0, total: 0 }, hasWork: false, isMerged: false, ...over })
@@ -128,7 +129,7 @@ test('the release: due first, found with or without its number', () => {
     { title: '02 Birch', open_issues: 4, closed_issues: 0, due_on: '2027-01-20T08:00:00Z' },
     { title: '01 Aspen', open_issues: 1, closed_issues: 199, due_on: '2027-01-04T08:00:00Z' },
   ]
-  expect(pickRelease(list, null, now)).toEqual({ name: 'Aspen', closed: 199, total: 200, daysLeft: 2 })
+  expect(pickRelease(list, null, now)).toEqual({ title: '01 Aspen', name: 'Aspen', closed: 199, total: 200, daysLeft: 2 })
   expect(pickRelease(list, 'birch', now)?.name).toBe('Birch')
   expect(pickRelease(list, 'Oak', now)).toBe(null)
   expect(pickRelease([], null, now)).toBe(null)
@@ -141,4 +142,55 @@ test('the release: due first, found with or without its number', () => {
   expect(releaseLines(null, 80)).toEqual([])
   expect(parseConfig('{"release":{"repo":"--hostname"}}').error).toContain('repo')
   expect(parseConfig('{"release":{"repo":"a/../b"}}').error).toContain('repo')
+})
+
+test('what waits for the person: oldest first, one entry per thing expected', () => {
+  const wanted = parseConfig('{"board":{"project":"acme/1","waiting":"waiting for me","note":"Expected","done":"Shipped"}}').config.board
+  expect(wanted).toEqual({ owner: 'acme', number: 1, field: 'Status', waiting: 'waiting for me', note: 'Expected', done: 'Shipped' })
+  const now = new Date(2027, 0, 2, 15, 0).getTime()
+  const item = (title: string, name: string, note: string, since: Date, closed = false) =>
+    ({ content: { title, closed }, status: { name, updatedAt: since.toISOString() }, note: note ? { text: note } : null })
+  const board = (nodes: object[], options = [{ name: 'Waiting for me' }, { name: 'Shipped' }]) =>
+    ({ data: { repositoryOwner: { projectV2: { field: { options }, items: { pageInfo: { hasNextPage: false, endCursor: 'x' }, nodes } } } } })
+  const { waiting, after } = parseBoard(board([
+    item('Dates', 'Waiting for me', 'Run the migration', new Date(2027, 0, 2, 13, 8)),
+    item('Archive', 'Waiting for me', 'Run the migration', new Date(2027, 0, 2, 14, 0)),
+    item('Colour\u001b[31m', 'Waiting for me', '', new Date(2026, 11, 21, 9, 0)),
+    item('Other', 'Code', '', new Date(2027, 0, 2, 9, 0)),
+    item('Old', 'Waiting for me', '', new Date(2027, 0, 1), true),
+    { content: null, status: null, note: null },
+  ]), wanted)
+  expect(after).toBe(null)
+  const groups = groupWaiting(waiting)
+  expect(waitingLines({ groups, readAt: now }, 60, now).map((line) => line.text)).toEqual([
+    'Waiting for you (2)', '  Colour [31m  since 21 Dec', '  Run the migration  since 13:08', '    Dates', '    Archive', ' ',
+  ])
+  expect(waitingLines({ groups, readAt: now }, 24, now).every((line) => [...line.text].length <= 24)).toBe(true)
+  expect(waitingLines({ groups: [], readAt: now }, 60, now)).toEqual([])
+  expect(waitingLines(null, 60, now)).toEqual([])
+  // A status or a board that isn't there is said, never shown as an empty list
+  expect(parseBoard(board([], [{ name: 'Code' }]), wanted).problem).toContain('no status "waiting for me"')
+  expect(parseBoard({ data: { repositoryOwner: null } }, wanted).problem).toContain('no project 1 for acme')
+  expect(waitingLines({ problem: 'Board not read' }, 60, now)[0].text).toBe('Board not read')
+  for (const project of ['acme', 'acme/0', '--x/1', '@f/1', 'a/b/1']) {
+    expect(parseConfig(JSON.stringify({ board: { project, waiting: 'x' } })).error).toContain('project')
+  }
+})
+
+test('an open issue the board says is done counts in its release', () => {
+  const issue = (title: string, closed: boolean, status: string, repo = 'Acme/Tickets') =>
+    ({ content: { title: 't', closed, milestone: { title }, repository: { nameWithOwner: repo } }, status: { name: status, updatedAt: '' } })
+  const nodes = [
+    issue('01 Aspen', false, 'Shipped'), issue('01 Aspen', false, 'shipped'), issue('01 Aspen', true, 'Shipped'),
+    issue('01 Aspen', false, 'Code'), issue('02 Birch', false, 'Shipped'), issue('01 Aspen', false, 'Shipped', 'acme/other'),
+    { content: { title: 'draft' }, status: { name: 'Shipped', updatedAt: '' } },
+  ]
+  const answer = { data: { repositoryOwner: { projectV2: { field: { options: [{ name: 'Shipped' }] }, items: { pageInfo: { hasNextPage: true, endCursor: 'x' }, nodes } } } } }
+  const { done, waiting, after } = parseBoard(answer, { owner: 'acme', number: 1, field: 'Status', waiting: null, note: null, done: 'Shipped' })
+  expect([waiting, after]).toEqual([[], 'x'])
+  const release = pickRelease([{ title: '01 Aspen', open_issues: 22, closed_issues: 1 }], null, 0)
+  expect(releaseLines(withBoardDone(release, 'acme/tickets', done), 80)[0].text).toBe('Aspen  █░░░░░░░░░  13%  3/23 done')
+  expect(releaseLines({ name: 'A', closed: 1, total: 50, daysLeft: null }, 80)[0].text).toContain('█░░░░░░░░░  2%')
+  expect(withBoardDone(release, 'acme/tickets', undefined)).toBe(release)
+  expect(parseConfig('{"board":{"project":"acme/1"}}').error).toContain('"waiting" status')
 })
