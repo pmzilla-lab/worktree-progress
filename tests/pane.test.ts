@@ -42,7 +42,9 @@ test('the pane shows the subject, refreshes while open and rests once closed', a
       ghCalls.push([...e.argv])
       return isOffline
         ? { deny: 'ENOENT' }
-        : { value: { exitCode: 0, stdout: '[{"title":"01 Aspen","open_issues":1,"closed_issues":3,"due_on":null}]', stderr: '' } }
+        : { value: { exitCode: 0, stdout: e.argv[6].includes('/issues?')
+          ? '[{"state_reason":"completed"},{"state_reason":null},{"state_reason":"completed"},{"state_reason":"not_planned"}]'
+          : '[{"number":3,"title":"01 Aspen","open_issues":1,"closed_issues":4,"due_on":null}]', stderr: '' } }
     }
     argvs.push([...e.argv])
     const args = e.argv.slice(6).join(' ')
@@ -91,11 +93,12 @@ test('the pane shows the subject, refreshes while open and rests once closed', a
   expect(await ui.find({ type: 'Text', text: /^Aspen .*75% +3\/4 closed/ })).toBeDefined()
   isOffline = true
   await clock.advance(23 * 60_000)
-  expect(ghCalls).toHaveLength(1)
-  await clock.advance(60_000)
   expect(ghCalls).toHaveLength(2)
+  expect(ghCalls[1][6]).toBe('repos/a/b/issues?milestone=3&state=closed&per_page=100&page=1')
+  await clock.advance(60_000)
+  expect(ghCalls).toHaveLength(3)
   expect(await ui.find({ type: 'Text', text: /^Aspen / })).toBeDefined()
-  expect(ghCalls[0].slice(0, 6)).toEqual(['gh', 'api', '--hostname', 'github.com', '--method', 'GET'])
+  for (const call of ghCalls) expect(call.slice(0, 6)).toEqual(['gh', 'api', '--hostname', 'github.com', '--method', 'GET'])
 
   await ui.unmount()
   await clock.advance(15_000)

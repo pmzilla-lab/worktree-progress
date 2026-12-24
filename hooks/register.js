@@ -1,7 +1,8 @@
 import {
-  BOARD_QUERY, DEFAULTS, agentsOn, clean, countTasks, findStage, groupWaiting, hasLiveAgent, lastOwnCommit, lastReflogTime, layout,
+  BOARD_QUERY, DEFAULTS, agentsOn, clean, countTasks, findStage, groupWaiting, hasLiveAgent, isSubject, lastOwnCommit,
+  lastReflogTime, layout,
   parseBoard, parseConfig, parseDeclared, parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls,
-  quietFor, releaseLines, stageIndex, subjectOf, taskFiles, waitingLines, withBoardDone,
+  quietFor, releaseLines, stageIndex, subjectOf, taskFiles, waitingLines, withBoardDone, withoutDropped,
 } from './model.js'
 
 const NAME = 'worktree-progress'
@@ -12,6 +13,7 @@ const RELEASE_MS = 30 * 60_000
 const RELEASE_RETRY_MS = 5 * 60_000
 const BOARD_MS = 3 * 60_000
 const BOARD_PAGES = 20
+const CLOSED_PAGES = 10
 const AT_ONCE = 4
 const STATS_KEPT = 200
 
@@ -111,6 +113,8 @@ async function readWorktree($, worktree, subject, bases, config) {
   const facts = { files: changed, tasks, hasWork: isAhead || dirty.length > 0 || isMerged, isMerged }
   return {
     path,
+    branch,
+    hasWork: facts.hasWork,
     subject,
     index: stageIndex(config.stages, facts, declared?.stage),
     tasks,
@@ -134,19 +138,31 @@ async function lastWork($, path, reflog, dirty) {
   return Math.max(...times) || null
 }
 
-// The only two requests that leave the machine go through the user's own `gh`, and
-// only read: a GET when a release is set, a GraphQL query when a board is.
+// The only requests that leave the machine go through the user's own `gh`, and
+// only read: GETs when a release is set, a GraphQL query when a board is.
 const GH_ENV = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }
+
+async function getJson($, path) {
+  const ran = await $.process.run(
+    ['gh', 'api', '--hostname', 'github.com', '--method', 'GET', path],
+    { timeoutMs: 15_000, env: GH_ENV },
+  )
+  if (ran.exitCode !== 0) throw new Error('gh failed')
+  return JSON.parse(ran.stdout)
+}
 
 async function readRelease($, { repo, milestone }) {
   try {
-    const ran = await $.process.run(
-      ['gh', 'api', '--hostname', 'github.com', '--method', 'GET', `repos/${repo}/milestones?state=open&per_page=100`],
-      { timeoutMs: 15_000, env: GH_ENV },
-    )
-    if (ran.exitCode !== 0) throw new Error('gh failed')
-    const found = pickRelease(JSON.parse(ran.stdout), milestone, await $.clock.now())
-    return found ?? { problem: milestone ? `No open milestone "${milestone}" in ${repo}` : `No open milestone in ${repo}` }
+    const milestones = await getJson($, `repos/${repo}/milestones?state=open&per_page=100`)
+    const found = pickRelease(milestones, milestone, await $.clock.now())
+    if (!found) return { problem: milestone ? `No open milestone "${milestone}" in ${repo}` : `No open milestone in ${repo}` }
+    const issues = []
+    for (let page = 1; issues.length < found.closed && page <= CLOSED_PAGES; page += 1) {
+      const read = await getJson($, `repos/${repo}/issues?milestone=${found.number}&state=closed&per_page=100&page=${page}`)
+      if (read.length === 0) break
+      issues.push(...read)
+    }
+    return withoutDropped(found, issues)
   } catch {
     return { problem: 'Release not read: gh is missing, offline or has no access' }
   }
@@ -273,7 +289,7 @@ async function readAll($) {
       row.quiet = isBusy ? '' : quietFor(row.lastWork, now, config.quietAfterHours)
       row.isRemovable = row.isMerged && !row.isLocked && !isBusy
     }
-    view = { rows, stages: config.stages, problem }
+    view = { rows: rows.filter(isSubject), stages: config.stages, problem }
   } catch (error) {
     view = { ...view, problem: `Could not refresh: ${error?.message ?? error}` }
   }

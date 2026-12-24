@@ -70,7 +70,7 @@ To see how far a release is, name the GitHub repository whose milestones hold it
 Aspen  ███████░░░  71%  45/63 closed  12 days left
 ```
 
-The line shows the open milestone that is due first, without the number its title may start with. To choose another, add `"milestone": "Birch"`. It counts closed issues, not effort: a large one weighs as much as a small one, and one closed as not planned counts as closed.
+The line shows the open milestone that is due first, without the number its title may start with. To choose another, add `"milestone": "Birch"`. It counts closed issues, not effort: a large one weighs as much as a small one. Issues closed as not planned or as duplicates are left out, of the total too, so the figures can be lower than on GitHub's own page.
 
 If your issues stay open once finished, and a board status says so, add it: `"board": { "project": "<owner>/1", "done": "Delivered" }`. An open issue with that status then counts too, and the line says `45/63 done`.
 
@@ -105,6 +105,7 @@ The mod reads the board with your own `gh`, every 3 minutes while the pane is op
 ## Quiet subjects and leftover worktrees
 
 - `quiet 5 h`: no commit and no edit for that long, and no agent of this session at work. A rebase doesn't count as work.
+- A worktree on no branch, with no work of its own and no agent, isn't shown: it is a tool's copy, not a subject.
 - `to remove`: the branch is merged, nothing is uncommitted, no agent of this session is on it and the worktree isn't locked. The mod never removes anything. Files that git ignores aren't checked, so look before you remove.
 
 ## Say what git can't know

@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   DEFAULTS, agentsOn, bar, clean, countTasks, globToRegExp, lastOwnCommit, lastReflogTime, layout, matches, parseConfig,
   parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls, quietFor, releaseLines, stageIndex, subjectOf, taskFiles,
-  groupWaiting, parseBoard, waitingLines, withBoardDone,
+  groupWaiting, parseBoard, waitingLines, withBoardDone, withoutDropped, isSubject,
 } from '../hooks/model.js'
 
 const facts = (over = {}) => ({ files: [], tasks: { done: 0, total: 0 }, hasWork: false, isMerged: false, ...over })
@@ -127,9 +127,9 @@ test('the release: due first, found with or without its number', () => {
   const list = [
     { title: '03 Cedar', open_issues: 9, closed_issues: 0, due_on: null },
     { title: '02 Birch', open_issues: 4, closed_issues: 0, due_on: '2027-01-20T08:00:00Z' },
-    { title: '01 Aspen', open_issues: 1, closed_issues: 199, due_on: '2027-01-04T08:00:00Z' },
+    { number: 7, title: '01 Aspen', open_issues: 1, closed_issues: 199, due_on: '2027-01-04T08:00:00Z' },
   ]
-  expect(pickRelease(list, null, now)).toEqual({ title: '01 Aspen', name: 'Aspen', closed: 199, total: 200, daysLeft: 2 })
+  expect(pickRelease(list, null, now)).toEqual({ number: 7, title: '01 Aspen', name: 'Aspen', closed: 199, total: 200, daysLeft: 2 })
   expect(pickRelease(list, 'birch', now)?.name).toBe('Birch')
   expect(pickRelease(list, 'Oak', now)).toBe(null)
   expect(pickRelease([], null, now)).toBe(null)
@@ -202,4 +202,19 @@ test('a pattern can\'t be made to take forever', () => {
   const start = performance.now()
   expect(matches('a/'.repeat(30) + 'a'.repeat(100), tasks)).toBe(false)
   expect(performance.now() - start).toBeLessThan(2000)
+})
+
+test('what was given up leaves the release, done and total', () => {
+  const release = pickRelease([{ number: 1, title: '01 Aspen', open_issues: 25, closed_issues: 5 }], null, 0)
+  const closed = ['completed', 'completed', 'completed', null, 'not_planned'].map((state_reason) => ({ state_reason }))
+  expect(releaseLines(withoutDropped(release, closed), 80)[0].text).toContain('13%  4/29 closed')
+  expect(withoutDropped(release, [...closed, { state_reason: 'duplicate' }])).toMatchObject({ closed: 3, total: 28 })
+})
+
+test('a tool\'s copy of the base is not a subject', () => {
+  const copy = { branch: null, hasWork: false, agent: '', waiting: '', index: 0, note: '' }
+  expect(isSubject(copy)).toBe(false)
+  expect(isSubject({ ...copy, branch: 'feat/new' })).toBe(true)
+  expect(isSubject({ ...copy, hasWork: true })).toBe(true)
+  expect(isSubject({ ...copy, agent: 'coder' })).toBe(true)
 })

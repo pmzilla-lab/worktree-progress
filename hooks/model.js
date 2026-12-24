@@ -210,6 +210,7 @@ export function pickRelease(milestones, wanted, nowMs) {
   const now = new Date(nowMs)
   const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
   return {
+    number: Number(found.number),
     title: found.title,
     name: withoutNumber(found.title),
     closed: Number(found.closed_issues) || 0,
@@ -217,6 +218,18 @@ export function pickRelease(milestones, wanted, nowMs) {
     daysLeft: found.due_on ? Math.round((Date.parse(due(found)) - today) / 86_400_000) : null,
   }
 }
+
+// GitHub counts what was given up as closed: this leaves it out of the release,
+// from the milestone's closed issues.
+export function withoutDropped(release, closedIssues) {
+  const dropped = closedIssues.filter((issue) => ['not_planned', 'duplicate'].includes(issue?.state_reason)).length
+  return { ...release, closed: Math.max(0, release.closed - dropped), total: Math.max(0, release.total - dropped) }
+}
+
+// A worktree on no branch, with nothing of its own and no one on it, is a tool's
+// copy of the base and not a subject.
+export const isSubject = (row) =>
+  Boolean(row.branch || row.hasWork || row.agent || row.waiting || row.index > 0 || row.note)
 
 // One page of a GitHub project board. It is a query: it can't change anything.
 export const BOARD_QUERY = `query($owner: String!, $number: Int!, $field: String!, $note: String!, $hasNote: Boolean!, $after: String) {
