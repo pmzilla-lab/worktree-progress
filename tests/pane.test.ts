@@ -149,3 +149,48 @@ test('with no base branch, worktrees and agents still show, and nothing is merge
   expect(text).not.toMatch(/\ntrunk|Merged|to remove/)
   expect(argvs.some((args) => args.startsWith('merge-base'))).toBe(false)
 })
+
+test('out of a repository, the pane finds the one just below, keeps it, and says which directory has none', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HOME: '/home/me' })
+  let cwd = '/home/me'
+  let below = ['/w/app', '/w/app-copy']
+  const finds: string[] = []
+  on('session.cwd', () => ({ value: cwd }))
+  on('session.surfaces', () => ({ value: [] }))
+  on('agent.list', () => ({ value: [] }))
+  on('session.messages', () => ({ value: [] }))
+  on('fs.stat', () => ({ deny: 'ENOENT' }))
+  on('fs.read', ($, e) => (e.path === '/w/app/.worktree-progress.json' ? { value: '{}' } : { deny: 'ENOENT' }))
+  on('process.run', ($, e) => {
+    const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
+    if (e.argv[0] === 'find') {
+      finds.push(e.argv[1])
+      return answer(below.map((path) => `${path}/.git\n`).join(''))
+    }
+    const at = e.argv[5]
+    const args = e.argv.slice(6).join(' ')
+    if (args.startsWith('worktree list')) {
+      if (at === '/w/app' || at === '/w/app-copy') return answer('worktree /w/app\0HEAD a\0branch refs/heads/main\0\0worktree /w/app-copy\0HEAD b\0branch refs/heads/feat/cart\0\0')
+      if (at === '/w/zoo') return answer('worktree /w/zoo\0HEAD a\0branch refs/heads/main\0\0')
+      return answer('', 128)
+    }
+    if (args.startsWith('symbolic-ref')) return answer('', 1)
+    return answer(args.startsWith('rev-list') ? '1\n' : '')
+  })
+  const show = async () => (await $.command.run({ command: 'worktree-progress', args: 'text' })).text
+
+  // The home directory is never searched. An earlier test's repository is gone
+  expect(await show()).toMatch(/No git repository in \/home\/me /)
+  expect(finds).toHaveLength(0)
+
+  cwd = '/w'
+  // Two worktrees of one repository are one repository; a set one wins over others
+  below = ['/w/zoo', '/w/app', '/w/app-copy']
+  expect(await show()).toMatch(/\ncart +In progress/)
+  expect(finds).toEqual(['/w'])
+
+  cwd = '/elsewhere'
+  expect(await show()).toMatch(/\ncart +In progress/)
+  expect(finds).toHaveLength(1)
+})

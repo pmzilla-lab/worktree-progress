@@ -16,12 +16,15 @@ const BOARD_PAGES = 20
 const CLOSED_PAGES = 10
 const AT_ONCE = 4
 const STATS_KEPT = 200
+const REPOS_TRIED = 20
 
 let view = { rows: [], stages: DEFAULTS.stages, problem: 'Reading the worktrees…' }
 // Agent id -> { after, place }: how far its conversation was read, and the
 // worktree it was last seen in
 const followed = new Map()
 let running = null
+// The repository last shown, for when the session moves to a directory outside it
+let lastRoot = null
 // The release as last read, for which setting, and when to read it again
 let release = { key: null, next: 0, value: null, reading: null }
 // The same for the project board
@@ -262,21 +265,52 @@ async function findPlaces($, agents, roots, subjects, home) {
   return places
 }
 
+// The worktrees of the repository to show: the one the session is in, else the one
+// shown before, else the only one just below the session's directory.
+async function findRepo($, cwd, home) {
+  const listOf = async (path) => {
+    const list = await git($, path, ['worktree', 'list', '--porcelain', '-z'])
+    const worktrees = list === null ? [] : parseWorktrees(list)
+    return worktrees.length > 0 ? { path, worktrees } : null
+  }
+  const known = (await listOf(cwd)) ?? (lastRoot && (await listOf(lastRoot)))
+  if (known) return known
+  const none = { problem: `No git repository in ${cwd} or just below it, or git is older than 2.36.` }
+  // Looking through a home directory is slow, and macOS asks for permissions
+  if (cwd === home || cwd === '/') return none
+  const ran = await $.process.run(['find', cwd, '-mindepth', '2', '-maxdepth', '2', '-name', '.git'], { timeoutMs: 5_000 }).catch(() => null)
+  const repos = new Map()
+  for (const path of names(ran?.stdout).sort().slice(0, REPOS_TRIED)) {
+    const found = await listOf(path.slice(0, -'/.git'.length))
+    // Several worktrees of one repository are one answer
+    if (found && !repos.has(found.worktrees[0].path)) repos.set(found.worktrees[0].path, found)
+  }
+  const roots = [...repos.keys()]
+  if (roots.length === 0) return none
+  if (roots.length === 1) return repos.get(roots[0])
+  const set = []
+  for (const root of roots) if ((await readIfThere($, `${root}/${CONFIG}`)) !== null) set.push(root)
+  return set.length === 1
+    ? repos.get(set[0])
+    : { problem: `Several git repositories below ${cwd}. Move to one, or put ${CONFIG} in only one of them.` }
+}
+
 async function readAll($) {
   try {
     const cwd = await $.session.cwd()
     const home = await $.env.get('HOME')
-    const list = await git($, cwd, ['worktree', 'list', '--porcelain', '-z'])
-    if (list === null) {
-      view = { ...view, rows: [], problem: 'Not a git repository, or git is older than 2.36.' }
+    const found = await findRepo($, cwd, home)
+    if (found.problem) {
+      view = { ...view, rows: [], problem: found.problem }
       return
     }
-    const worktrees = parseWorktrees(list)
+    const { path: root, worktrees } = found
+    lastRoot = worktrees[0].path
     const roots = worktrees.map((worktree) => worktree.path)
-    const { config, path: configPath, problem: configProblem } = await readConfig($, roots[0] ?? cwd, home)
+    const { config, path: configPath, problem: configProblem } = await readConfig($, lastRoot, home)
     await followRelease($, config.release, config.board?.done ? BOARD_MS : RELEASE_MS)
     await followBoard($, config.board)
-    const bases = await findBases($, cwd, config.base)
+    const bases = await findBases($, root, config.base)
     const main = worktrees.find((worktree) => worktree.isMain)
     const problem = [configProblem, bases ? null : baseProblem(config.base, main?.branch, configPath)].filter(Boolean).join(' ') || null
     const subjects = worktrees.filter((worktree) => !bases || worktree.branch !== bases.name)

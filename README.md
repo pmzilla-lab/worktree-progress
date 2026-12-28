@@ -13,7 +13,7 @@ shipping  Pushed  -         ██████████  5/5
 
 The bar counts the stages passed. It says how far a subject is, not how much time is left.
 
-**It only reads.** It runs `git` commands that read, and reads the files listed below and the conversations of the session's own agents, to see which worktree each one works in. It writes nothing, watches or approves no tool call, and calls no model. It makes no network request, unless you [set a release](#show-the-release) or [a board](#show-what-waits-for-you). To check, run `claude plugin validate .` and read the `calls:` line.
+**It only reads.** It runs `git` commands that read, and `find` when the session isn't in a repository, and reads the files listed below and the conversations of the session's own agents, to see which worktree each one works in. It writes nothing, watches or approves no tool call, and calls no model. It makes no network request, unless you [set a release](#show-the-release) or [a board](#show-what-waits-for-you). To check, run `claude plugin validate .` and read the `calls:` line.
 
 ## Try it
 
@@ -107,6 +107,10 @@ The mod reads the board with your own `gh`, every 3 minutes while the pane is op
 - `quiet 5 h`: no commit and no edit for that long, and no agent of this session at work. A rebase doesn't count as work.
 - A worktree on no branch, with no work of its own and no agent, isn't shown: it is a tool's copy, not a subject.
 - `to remove`: the branch is merged, nothing is uncommitted, no agent of this session is on it and the worktree isn't locked. The mod never removes anything. Files that git ignores aren't checked, so look before you remove.
+
+## Which repository it shows
+
+The one the session is in. When the session moves out of it, the pane keeps showing it. When the session is in no repository from the start, the pane shows the only one just below its directory, or, among several, the only one with a `.worktree-progress.json`. It doesn't search below your home directory.
 
 ## Without a base branch
 
