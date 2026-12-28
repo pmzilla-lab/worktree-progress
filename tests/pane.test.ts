@@ -113,3 +113,39 @@ test('the pane shows the subject, refreshes while open and rests once closed', a
     expect(reads).toContain(argv.slice(6, 8).join(' '))
   }
 })
+
+test('with no base branch, worktrees and agents still show, and nothing is merged or to remove', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HOME: '/home/me' })
+  const list = [
+    'worktree /r\0HEAD a\0branch refs/heads/trunk', 'worktree /wt/cart\0HEAD b\0branch refs/heads/feat/cart',
+    'worktree /wt/idle\0HEAD a\0branch refs/heads/feat/idle', 'worktree /wt/copy\0HEAD a\0detached',
+  ].join('\0\0') + '\0\0'
+  const argvs: string[] = []
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.surfaces', () => ({ value: [] }))
+  on('agent.list', () => ({ value: [{ id: '1', type: 'coder', status: 'running', cwd: '/wt/cart', startTime: 1, description: '' }] }))
+  on('session.messages', () => ({ value: [] }))
+  on('fs.stat', () => ({ deny: 'ENOENT' }))
+  on('fs.read', ($, e) => (e.path === '/r/.worktree-progress.json' ? { value: '{"base":"main"}' } : { deny: 'ENOENT' }))
+  on('process.run', ($, e) => {
+    const args = e.argv.slice(6).join(' ')
+    argvs.push(args)
+    const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
+    if (args.startsWith('worktree list')) return answer(list)
+    if (args.startsWith('symbolic-ref') || args.startsWith('rev-parse')) return answer('', 1)
+    if (args.startsWith('reflog')) {
+      return answer(args.includes('feat/cart') ? 'bbb x@{5} commit: work\naaa x@{5} branch: Created from trunk' : 'aaa x@{5} branch: Created from trunk')
+    }
+    if (args.startsWith('rev-list')) return answer(e.argv[5] === '/wt/cart' ? '1\n' : '0\n')
+    return answer('')
+  })
+
+  const { text } = await $.command.run({ command: 'worktree-progress', args: 'text' })
+  expect(text).toMatch(/Base branch "main" not found.*\{ "base": "trunk" \}/)
+  expect(text).toMatch(/\ncart +In progress +coder/)
+  expect(text).toMatch(/\nidle +To do/)
+  expect(text).toMatch(/\ncopy +To do .*\(commits not known\)/)
+  expect(text).not.toMatch(/\ntrunk|Merged|to remove/)
+  expect(argvs.some((args) => args.startsWith('merge-base'))).toBe(false)
+})

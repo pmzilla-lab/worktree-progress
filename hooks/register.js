@@ -1,5 +1,5 @@
 import {
-  BOARD_QUERY, DEFAULTS, agentsOn, clean, countTasks, findStage, groupWaiting, hasLiveAgent, isSubject, lastOwnCommit,
+  BOARD_QUERY, DEFAULTS, agentsOn, baseProblem, branchStart, clean, countTasks, findStage, groupWaiting, hasLiveAgent, isSubject, lastOwnCommit,
   lastReflogTime, layout,
   parseBoard, parseConfig, parseDeclared, parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls,
   quietFor, releaseLines, stageIndex, subjectOf, taskFiles, waitingLines, withBoardDone, withoutDropped,
@@ -53,9 +53,9 @@ async function readConfig($, mainRoot, home) {
     const text = await readIfThere($, path)
     if (text === null) continue
     const { config, error } = parseConfig(text)
-    return { config, problem: error && `${path}: ${error}. Using the defaults.` }
+    return { config, path, problem: error && `${path}: ${error}. Using the defaults.` }
   }
-  return { config: DEFAULTS, problem: null }
+  return { config: DEFAULTS, path: places[0], problem: null }
 }
 
 // The base branch, here and on the remote: a merge on either side counts.
@@ -74,14 +74,21 @@ async function findBases($, root, wanted) {
 
 const names = (text) => (text ?? '').split(/[\0\n]+/).filter(Boolean)
 
+// With no base (`bases` is null), the branch's own reflog says which commits are
+// its own, and nothing is ever said to be merged.
 async function readWorktree($, worktree, subject, bases, config) {
   const { path, branch } = worktree
-  const [ahead, reflog, status, committed, tracked] = await Promise.all([
-    git($, path, ['rev-list', '--count', 'HEAD', '--not', ...bases.refs]),
-    branch ? git($, path, ['reflog', 'show', '--date=unix', '--format=%H %gd %gs', `refs/heads/${branch}`, '--']) : '',
+  const reflog = branch
+    ? await git($, path, ['reflog', 'show', '--date=unix', '--format=%H %gd %gs', `refs/heads/${branch}`, '--'])
+    : ''
+  const start = bases ? null : branchStart(reflog ?? '')
+  const from = bases ? bases.refs : start ? [start] : null
+  const [ahead, status, committed, tracked] = await Promise.all([
+    from ? git($, path, ['rev-list', '--count', 'HEAD', '--not', ...from]) : '0',
     git($, path, ['status', '--porcelain', '-z', '--untracked-files=all']),
-    // The files of the commits that neither the local nor the remote base has
-    git($, path, ['log', '--name-only', '--format=', '-z', 'HEAD', '--not', ...bases.refs]),
+    // The files of the commits that neither the local nor the remote base has. With
+    // no base, a merge can bring in others' commits: only the branch's own line counts
+    from ? git($, path, ['log', '--name-only', '--format=', '-z', ...(bases ? [] : ['--first-parent', '--no-merges']), 'HEAD', '--not', ...from]) : '',
     git($, path, ['ls-files', '-z']),
   ])
   const hasFailed = [ahead, status, committed, tracked].includes(null)
@@ -89,7 +96,7 @@ async function readWorktree($, worktree, subject, bases, config) {
   const isAhead = Number(ahead) > 0
   // Nothing ahead of the base is true of a new branch and of a merged one. Merged
   // needs a commit made on the branch, and that commit in the base.
-  const own = ahead !== null && !isAhead ? lastOwnCommit(reflog ?? '') : null
+  const own = bases && ahead !== null && !isAhead ? lastOwnCommit(reflog ?? '') : null
   let isInBase = false
   for (const ref of own ? bases.refs : []) {
     isInBase ||= (await git($, path, ['merge-base', '--is-ancestor', own, ref])) !== null
@@ -105,9 +112,10 @@ async function readWorktree($, worktree, subject, bases, config) {
   const wanted = findStage(config.stages, declared?.stage)
   const notes = [
     hasFailed ? 'a git command failed' : '',
+    from ? '' : 'commits not known',
     isInBase && dirty.length > 0 ? 'merged, then changed' : '',
     declared?.stage && wanted < 0 ? `unknown stage "${declared.stage}"` : '',
-    wanted >= 0 && config.stages[wanted].when?.merged && !isMerged ? `declared "${declared.stage}", not merged` : '',
+    wanted >= 0 && config.stages[wanted].when?.merged && !isMerged ? `declared "${declared.stage}", ${bases ? 'not merged' : 'merge not known'}` : '',
     declared?.error ?? '',
   ]
   const facts = { files: changed, tasks, hasWork: isAhead || dirty.length > 0 || isMerged, isMerged }
@@ -123,6 +131,7 @@ async function readWorktree($, worktree, subject, bases, config) {
     note: notes.filter(Boolean).join(', '),
     isMerged,
     isLocked: worktree.isLocked,
+    isMain: worktree.isMain,
     lastWork: isMerged ? null : await lastWork($, path, reflog ?? '', dirty),
   }
 }
@@ -264,15 +273,13 @@ async function readAll($) {
     }
     const worktrees = parseWorktrees(list)
     const roots = worktrees.map((worktree) => worktree.path)
-    const { config, problem } = await readConfig($, roots[0] ?? cwd, home)
+    const { config, path: configPath, problem: configProblem } = await readConfig($, roots[0] ?? cwd, home)
     await followRelease($, config.release, config.board?.done ? BOARD_MS : RELEASE_MS)
     await followBoard($, config.board)
     const bases = await findBases($, cwd, config.base)
-    if (bases === null) {
-      view = { rows: [], stages: config.stages, problem: `Base branch not found. Set "base" in ${CONFIG}.` }
-      return
-    }
-    const subjects = worktrees.filter((worktree) => worktree.branch !== bases.name)
+    const main = worktrees.find((worktree) => worktree.isMain)
+    const problem = [configProblem, bases ? null : baseProblem(config.base, main?.branch, configPath)].filter(Boolean).join(' ') || null
+    const subjects = worktrees.filter((worktree) => !bases || worktree.branch !== bases.name)
     const rows = []
     for (let i = 0; i < subjects.length; i += AT_ONCE) {
       const batch = subjects.slice(i, i + AT_ONCE)
@@ -289,11 +296,16 @@ async function readAll($) {
       row.quiet = isBusy ? '' : quietFor(row.lastWork, now, config.quietAfterHours)
       row.isRemovable = row.isMerged && !row.isLocked && !isBusy
     }
-    view = { rows: rows.filter(isSubject), stages: config.stages, problem }
+    view = { rows: rows.filter((row) => isShown(row, bases !== null)), stages: config.stages, problem }
   } catch (error) {
     view = { ...view, problem: `Could not refresh: ${error?.message ?? error}` }
   }
 }
+
+// With no base, a linked worktree always shows: nothing tells a tool's copy from a
+// subject. The main checkout, often on the base itself, shows only if it is in use.
+const isShown = (row, hasBase) =>
+  hasBase ? isSubject(row) : !row.isMain || row.hasWork || Boolean(row.agent || row.waiting) || row.index > 0
 
 const shownRelease = () => withBoardDone(release.value, release.value?.repo, board.value?.done)
 

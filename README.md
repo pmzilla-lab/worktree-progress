@@ -108,6 +108,10 @@ The mod reads the board with your own `gh`, every 3 minutes while the pane is op
 - A worktree on no branch, with no work of its own and no agent, isn't shown: it is a tool's copy, not a subject.
 - `to remove`: the branch is merged, nothing is uncommitted, no agent of this session is on it and the worktree isn't locked. The mod never removes anything. Files that git ignores aren't checked, so look before you remove.
 
+## Without a base branch
+
+When no base branch is found, or the one in `base` doesn't exist, a line says so, with a setting to copy. The worktrees and their agents still show, but nothing is said to be merged or `to remove`. A branch's own commits are then those since it was created, by its reflog. `commits not known` means that the reflog doesn't say, or that the worktree is on no branch: only its uncommitted changes count.
+
 ## Say what git can't know
 
 No git command knows that a subject is in review, or that it waits for you. An agent or a person can say so in `.worktree-status.json`, at the root of the worktree. Every field is optional:

@@ -98,7 +98,7 @@ export function parseConfig(text) {
 export function parseWorktrees(text) {
   return text
     .split('\0\0')
-    .map((block) => {
+    .map((block, i) => {
       const entry = {}
       for (const line of block.split('\0')) {
         const cut = line.indexOf(' ')
@@ -108,6 +108,8 @@ export function parseWorktrees(text) {
         path: entry.worktree,
         head: entry.HEAD,
         branch: typeof entry.branch === 'string' ? entry.branch.replace(/^refs\/heads\//, '') : null,
+        // Git lists the main checkout first
+        isMain: i === 0,
         isLocked: Boolean(entry.locked),
         isUsable: Boolean(entry.worktree) && !entry.bare && !entry.prunable,
       }
@@ -176,6 +178,32 @@ export function lastOwnCommit(reflog) {
     if (onto && onto !== oid) return oid
   }
   return null
+}
+
+// Where the branch's own commits start, for when no base branch says it: where it
+// was created, or last moved to by something else than a commit. Going back to one
+// of its own commits is no new start. `null` when the reflog doesn't tell.
+export function branchStart(reflog) {
+  const entries = reflog.split('\n')
+    .map((line) => /^([0-9a-f]+) \S+ (.*)$/.exec(line))
+    .filter(Boolean)
+    .map(([, oid, action]) => ({ oid, action }))
+  const isCommit = ({ action }) => /^(commit|cherry-pick|revert|am)\b/.test(action) || /^merge .*: Merge made/.test(action)
+  const own = new Set(entries.filter(isCommit).map((entry) => entry.oid))
+  for (const { oid, action } of entries) {
+    const onto = /^rebase.*\(finish\): .* onto ([0-9a-f]+)$/.exec(action)?.[1]
+    if (onto) return onto
+    if (/^branch: (Created from|Reset to)\b/.test(action)) return oid
+    if (/^reset\b|: Fast-forward$|^fetch\b/.test(action) && !own.has(oid)) return oid
+  }
+  return null
+}
+
+// What to say when no base branch is found, with a setting to copy. `wanted` is
+// the branch the settings name, `example` the one the main checkout is on.
+export function baseProblem(wanted, example, config) {
+  const name = JSON.stringify(clean(example ?? 'your-branch', 80))
+  return `Base branch${wanted ? ` "${clean(wanted, 80)}"` : ''} not found: what is merged isn't known. In ${config}, set "base" to the branch your work merges into, for example: { "base": ${name} }`
 }
 
 // When the branch was last created or committed to, in seconds. Rebasing or

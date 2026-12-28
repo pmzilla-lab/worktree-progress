@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  DEFAULTS, agentsOn, bar, clean, countTasks, globToRegExp, lastOwnCommit, lastReflogTime, layout, matches, parseConfig,
+  DEFAULTS, agentsOn, bar, baseProblem, branchStart, clean, countTasks, globToRegExp, lastOwnCommit, lastReflogTime, layout, matches, parseConfig,
   parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls, quietFor, releaseLines, stageIndex, subjectOf, taskFiles,
   groupWaiting, parseBoard, waitingLines, withBoardDone, withoutDropped, isSubject,
 } from '../hooks/model.js'
@@ -48,6 +48,20 @@ test('the last own commit: none for a new or moved branch, the rebased one after
   expect(lastOwnCommit('aaa x@{5} reset: moving to main\nccc x@{5} commit: work')).toBe('ccc')
   expect(lastOwnCommit('ddd x@{5} rebase (finish): refs/heads/x onto eee\nccc x@{5} commit: work')).toBe('ddd')
   expect(lastOwnCommit('eee x@{5} rebase (finish): refs/heads/x onto eee')).toBe(null)
+})
+
+test('where a branch starts: its creation, its last rebase or move, never one of its own commits', () => {
+  expect(branchStart('ccc x@{5} commit: work\naaa x@{5} branch: Created from main')).toBe('aaa')
+  expect(branchStart('ddd x@{5} rebase (finish): refs/heads/x onto eee\nccc x@{5} commit: work\naaa x@{5} branch: Created from main')).toBe('eee')
+  expect(branchStart('ccc x@{5} commit: more\nbbb x@{5} merge main: Fast-forward\naaa x@{5} branch: Created from main')).toBe('bbb')
+  expect(branchStart('ccc x@{5} reset: moving to HEAD~1\nddd x@{5} commit: b\nccc x@{5} commit: a\naaa x@{5} branch: Created from main')).toBe('aaa')
+  expect(branchStart('ccc x@{5} commit: work')).toBe(null)
+  expect(branchStart('')).toBe(null)
+})
+
+test('a missing base gives a setting to copy', () => {
+  expect(baseProblem(null, 'trunk', '/r/c.json')).toMatch(/^Base branch not found.*In \/r\/c\.json.*\{ "base": "trunk" \}$/)
+  expect(baseProblem('main', null, '/r/c.json')).toMatch(/^Base branch "main" not found.*"your-branch"/)
 })
 
 test('globs', () => {
