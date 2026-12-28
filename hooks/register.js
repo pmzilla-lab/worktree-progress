@@ -31,6 +31,8 @@ let release = { key: null, next: 0, value: null, reading: null }
 let board = { key: null, next: 0, value: null, reading: null }
 // Set by each drawing, cleared by each timer tick: a closed pane reads nothing
 let wasDrawn = false
+// While the person's own refresh is under way
+let isRefreshing = false
 
 // Every git command only reads: no index rewritten behind another process's
 // back, no monitor program started, no missing object fetched.
@@ -373,6 +375,25 @@ function refresh($) {
   return running
 }
 
+// What the button does: everything again now, the release and the board too, though
+// their turn hasn't come. A press during one does nothing.
+async function refreshAll($) {
+  if (isRefreshing) return
+  isRefreshing = true
+  $.ui.invalidate('ui.render')
+  try {
+    // One that started before the press may have read too early
+    await running
+    release.next = 0
+    board.next = 0
+    await refresh($)
+    await Promise.all([release.reading, board.reading])
+  } finally {
+    isRefreshing = false
+    $.ui.invalidate('ui.render')
+  }
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     $.clock.every(REFRESH_MS, async () => {
@@ -407,7 +428,7 @@ export function register(on) {
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     if (e.requestId !== NAME) return next(e)
     wasDrawn = true
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const columns = e.props.bodyColumns
     const lines = [
       ...waitingLines(board.value, columns, await $.clock.now()),
@@ -418,6 +439,16 @@ export function register(on) {
     return Box({
       flexDirection: 'column',
       children: [
+        Box({
+          children: [Button({
+            key: 'refresh',
+            label: isRefreshing ? '↻ Refreshing…' : '↻ Refresh',
+            hotkey: 'r',
+            plain: true,
+            dimColor: true,
+            onPress: () => refreshAll($),
+          })],
+        }),
         ...(view.problem ? [Text({ color: 'yellow', wrap: 'wrap', children: [clean(view.problem, 400)] })] : []),
         ...lines.map((line) => Text({ ...look[line.tone], wrap: 'truncate-end', children: [line.text] })),
       ],

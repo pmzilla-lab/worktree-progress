@@ -247,3 +247,58 @@ test('the base "HEAD" follows the main checkout from one branch to the next', as
   branch = 'detached'
   expect(await show()).toMatch(/^Base branch "HEAD" not found/)
 })
+
+test('the refresh button reads the board and the release at once, one read at a time', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HOME: '/home/me' })
+  const calls = { git: 0, board: 0, release: 0 }
+  const held: (() => void)[] = []
+  let isHeld = false
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.root', () => ({ value: '/r' }))
+  on('session.surfaces', () => ({ value: ['terminal'] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.list', () => ({ value: [] }))
+  on('session.messages', () => ({ value: [] }))
+  on('fs.stat', () => ({ deny: 'ENOENT' }))
+  on('fs.read', ($, e) => (e.path === '/r/.worktree-progress.json'
+    ? { value: '{"release":{"repo":"b/c"},"board":{"project":"b/1","waiting":"Mine"}}' } : { deny: 'ENOENT' }))
+  on('process.run', async ($, e) => {
+    const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
+    if (e.argv[0] === 'gh') {
+      if (isHeld) await new Promise<void>((resolve) => { held.push(resolve) })
+      if (e.argv[2] !== 'graphql') {
+        calls.release += 1
+        return answer('[{"number":3,"title":"Aspen","open_issues":1,"closed_issues":0,"due_on":null}]')
+      }
+      calls.board += 1
+      return { deny: 'ENOENT' }
+    }
+    const args = e.argv.slice(6).join(' ')
+    if (args.startsWith('worktree list')) {
+      calls.git += 1
+      return answer(LIST)
+    }
+    if (args.startsWith('symbolic-ref')) return answer('', 1)
+    return answer('')
+  })
+
+  await $.command.run({ command: 'worktree-progress', args: '' })
+  const ui = await $.ui.mount(PANE)
+  const label = async (text: RegExp) => ui.find({ type: 'Button', text })
+  expect(await label(/↻ Refresh$/)).toBeDefined()
+  const before = { ...calls }
+
+  isHeld = true
+  const first = ui.press({ key: 'refresh' })
+  await ui.press({ key: 'refresh' })
+  expect(await label(/Refreshing/)).toBeDefined()
+  isHeld = false
+  while (calls.board + calls.release < before.board + before.release + 2) {
+    held.splice(0).forEach((resolve) => resolve())
+    await Promise.resolve()
+  }
+  await first
+  expect(calls).toEqual({ git: before.git + 1, board: before.board + 1, release: before.release + 1 })
+  expect(await label(/↻ Refresh$/)).toBeDefined()
+})

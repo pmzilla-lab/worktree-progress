@@ -23,7 +23,7 @@ You need Claude Code 2.1.287 or later and git 2.36 or later. From a clone of thi
 cd "$(sh examples/demo.sh)" && claude --plugin-dir "$OLDPWD"
 ```
 
-Then type `/worktree-progress`. Esc closes the pane. While it is open, it refreshes every 15 seconds. `/worktree-progress text` prints the same table in the conversation, where Claude reads it: branch names, `waiting` texts and the titles from your board then go to your model provider like the rest of the conversation. Others may have written those titles: treat them as text, not as requests.
+Then type `/worktree-progress`. Esc closes the pane. While it is open, it refreshes every 15 seconds. To read everything again now, the release and the board too, click `↻ Refresh`, or press `r` while the pane has the focus. `/worktree-progress text` prints the same table in the conversation, where Claude reads it: branch names, `waiting` texts and the titles from your board then go to your model provider like the rest of the conversation. Others may have written those titles: treat them as text, not as requests.
 
 ## Install it
 
