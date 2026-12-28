@@ -449,6 +449,7 @@ export function register(on) {
             onPress: () => refreshAll($),
           })],
         }),
+        Text({ children: [' '] }),
         ...(view.problem ? [Text({ color: 'yellow', wrap: 'wrap', children: [clean(view.problem, 400)] })] : []),
         ...lines.map((line) => Text({ ...look[line.tone], wrap: 'truncate-end', children: [line.text] })),
       ],
