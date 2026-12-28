@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  DEFAULTS, agentsOn, bar, baseProblem, branchStart, clean, countTasks, globToRegExp, lastOwnCommit, lastReflogTime, layout, matches, parseConfig,
+  DEFAULTS, agentNamesOn, agentsOn, bar, baseProblem, branchStart, clean, countTasks, globToRegExp, lastOwnCommit, lastReflogTime, layout, matches, parseConfig,
   parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls, quietFor, releaseLines, stageIndex, subjectOf, taskFiles,
   groupWaiting, parseBoard, waitingLines, withBoardDone, withoutDropped, isSubject,
 } from '../hooks/model.js'
@@ -231,4 +231,33 @@ test('a tool\'s copy of the base is not a subject', () => {
   expect(isSubject({ ...copy, branch: 'feat/new' })).toBe(true)
   expect(isSubject({ ...copy, hasWork: true })).toBe(true)
   expect(isSubject({ ...copy, agent: 'coder' })).toBe(true)
+})
+
+test('a stage can follow the agent at work, and one set of conditions in a list is enough', () => {
+  const { config, error } = parseConfig(JSON.stringify({ stages: [
+    { name: 'To do' }, { name: 'Spec', when: { work: true } }, { name: 'Code', when: { changed: 'src/**' } },
+    { name: 'Review', when: [{ tasksDone: true }, { agent: 'argus', changed: 'src/**' }] }, { name: 'Pushed', when: { merged: true } },
+  ] }))
+  expect(error).toBe(null)
+  const at = (over: object) => stageIndex(config.stages, facts({ hasWork: true, files: ['src/a'], ...over }))
+  expect(at({})).toBe(2)
+  expect(at({ agents: ['Argus'] })).toBe(3)
+  expect(at({ agents: ['coder'] })).toBe(2)
+  expect(at({ agents: ['argus'], files: ['openspec/x'] })).toBe(1)
+  expect(at({ tasks: { done: 1, total: 1 } })).toBe(3)
+  expect(at({ agents: ['argus'], isMerged: true })).toBe(4)
+  expect(parseConfig('{"stages":[{"name":"a"},{"name":"b","when":{"agent":true}}]}').error).toContain("agent's name")
+  expect(parseConfig('{"stages":[{"name":"a"},{"name":"b","when":[{"typo":true}]}]}').error).toContain('typo')
+})
+
+test('a finished review counts until someone else comes or something changes', () => {
+  const agent = (id: string, type: string, status: string, startTime: number) => ({ id, type, status, startTime, cwd: '/w' })
+  const on = (agents: object[], lastWork: number | null) => agentNamesOn('/w', ['/w'], agents, new Map(), lastWork)
+  const done = agent('1', 'argus', 'completed', 100)
+  expect(on([agent('1', 'argus', 'running', 100)], 500)).toEqual(['argus'])
+  expect(on([done], 90)).toEqual(['argus'])
+  expect(on([done], 110)).toEqual([])
+  expect(on([done, agent('2', 'coder', 'running', 120)], 90)).toEqual(['coder'])
+  expect(on([agent('1', 'argus', 'failed', 100)], 90)).toEqual([])
+  expect(on([], null)).toEqual([])
 })

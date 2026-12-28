@@ -1,5 +1,5 @@
 import {
-  BOARD_QUERY, DEFAULTS, agentsOn, baseProblem, branchStart, clean, countTasks, findStage, groupWaiting, hasLiveAgent, isSubject, lastOwnCommit,
+  BOARD_QUERY, DEFAULTS, agentNamesOn, agentsOn, baseProblem, branchStart, clean, countTasks, findStage, groupWaiting, hasLiveAgent, isMergeStage, isSubject, lastOwnCommit,
   lastReflogTime, layout,
   parseBoard, parseConfig, parseDeclared, parseStatus, parseWorktrees, pickRelease, placeFromBrief, placeFromCalls,
   quietFor, releaseLines, stageIndex, subjectOf, taskFiles, waitingLines, withBoardDone, withoutDropped,
@@ -121,7 +121,7 @@ async function readWorktree($, worktree, subject, bases, config) {
     from ? '' : 'commits not known',
     isInBase && dirty.length > 0 ? 'merged, then changed' : '',
     declared?.stage && wanted < 0 ? `unknown stage "${declared.stage}"` : '',
-    wanted >= 0 && config.stages[wanted].when?.merged && !isMerged ? `declared "${declared.stage}", ${bases ? 'not merged' : 'merge not known'}` : '',
+    wanted >= 0 && isMergeStage(config.stages[wanted]) && !isMerged ? `declared "${declared.stage}", ${bases ? 'not merged' : 'merge not known'}` : '',
     declared?.error ?? '',
   ]
   const facts = { files: changed, tasks, hasWork: isAhead || dirty.length > 0 || isMerged, isMerged }
@@ -130,7 +130,8 @@ async function readWorktree($, worktree, subject, bases, config) {
     branch,
     hasWork: facts.hasWork,
     subject,
-    index: stageIndex(config.stages, facts, declared?.stage),
+    facts,
+    declaredStage: declared?.stage,
     tasks,
     declaredAgent: declared?.agent ?? '',
     waiting: declared?.waiting ?? '',
@@ -139,6 +140,7 @@ async function readWorktree($, worktree, subject, bases, config) {
     isLocked: worktree.isLocked,
     isMain: worktree.isMain,
     lastWork: isMerged ? null : await lastWork($, path, reflog ?? '', dirty),
+    headMoved: branch ? null : lastReflogTime((await git($, path, ['reflog', 'show', '--date=unix', '--format=%H %gd %gs', 'HEAD', '--'])) ?? ''),
   }
 }
 
@@ -342,6 +344,10 @@ async function readAll($) {
     const now = await $.clock.now()
     for (const row of rows) {
       const isBusy = hasLiveAgent(row.path, roots, agents, places)
+      // On no branch, a checkout is how new work arrives
+      const changedAt = Math.max(row.lastWork ?? 0, (row.headMoved ?? 0) * 1000) || null
+      row.facts.agents = agentNamesOn(row.path, roots, agents, places, changedAt)
+      row.index = stageIndex(config.stages, row.facts, row.declaredStage)
       row.agent = agentsOn(row.path, roots, agents, places, row.declaredAgent)
       row.quiet = isBusy ? '' : quietFor(row.lastWork, now, config.quietAfterHours)
       row.isRemovable = row.isMerged && !row.isLocked && !isBusy

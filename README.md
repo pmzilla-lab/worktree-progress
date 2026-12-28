@@ -52,7 +52,14 @@ What a `when` can hold (several must all be true):
 | `"changed": "src/**"` | The branch changed a file that matches. A list works too, and `!` leaves paths out: `["**", "!docs/**"]` |
 | `"work": true` | The branch has commits of its own, or uncommitted changes |
 | `"tasksDone": true` | Every task is ticked, there is at least one, and the branch has work |
+| `"agent": "reviewer"` | An agent of this session with that name or type works on the worktree. Once it is finished, it still counts until another agent takes over or something is committed or edited |
 | `"merged": true` | The latest commit made on the branch is in the base branch, and nothing is uncommitted |
+
+A list of these objects means that one of them is enough. For a review that starts when the reviewer does, once there is code:
+
+```json
+{ "name": "Review", "when": [{ "tasksDone": true }, { "agent": "reviewer", "changed": "src/**" }] }
+```
 
 A stage with no `when`, such as `Ready` in the example, is only reached by declaring it (see below).
 

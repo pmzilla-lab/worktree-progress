@@ -21,7 +21,7 @@ export function clean(text, max = 200) {
   return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('')
 }
 
-const CONDITIONS = ['changed', 'work', 'tasksDone', 'merged']
+const CONDITIONS = ['changed', 'work', 'tasksDone', 'agent', 'merged']
 const isText = (value) => typeof value === 'string' && value.trim() !== ''
 
 // Few stars, since a file from a cloned repository could otherwise make matching
@@ -30,14 +30,18 @@ const isPattern = (value) => isText(value) && value.length <= 200 && value.split
   value.split('/').every((level) => level.replaceAll('**', '').split('*').length <= 4)
 const isPatternList = (value) => Array.isArray(value) && value.length > 0 && value.every(isPattern)
 
+// The sets of conditions of a stage, one of which is enough
+const whensOf = (stage) => [stage.when ?? {}].flat().filter((when) => when && Object.keys(when).length > 0)
+export const isMergeStage = (stage) => whensOf(stage).some((when) => when.merged)
+
 function readStage(stage) {
   if (!isText(stage?.name)) throw new Error('every stage needs a "name"')
   const name = clean(stage.name, 30)
   const when = stage.when ?? {}
-  for (const [key, value] of Object.entries(when)) {
+  for (const [key, value] of whensOf({ when }).flatMap((one) => Object.entries(one ?? {}))) {
     if (!CONDITIONS.includes(key)) throw new Error(`unknown condition "${clean(key, 30)}" in stage "${name}"`)
-    if (key === 'changed' ? !isPattern(value) && !isPatternList(value) : value !== true) {
-      throw new Error(`"${key}" in stage "${name}" must be ${key === 'changed' ? 'a path or a list of paths' : 'true'}`)
+    if (key === 'agent' ? !isText(value) : key === 'changed' ? !isPattern(value) && !isPatternList(value) : value !== true) {
+      throw new Error(`"${key}" in stage "${name}" must be ${{ agent: "an agent's name", changed: 'a path or a list of paths' }[key] ?? 'true'}`)
     }
   }
   return { name, when }
@@ -351,15 +355,16 @@ export function stageIndex(stages, facts, declared) {
     (when.changed === undefined || facts.files.some((path) => matches(path, when.changed))) &&
     (!when.work || facts.hasWork) &&
     (!when.merged || facts.isMerged) &&
+    (!when.agent || (facts.agents ?? []).some((name) => sameText(name, when.agent))) &&
     (!when.tasksDone || (facts.hasWork && facts.tasks.total > 0 && facts.tasks.done === facts.tasks.total))
   let found = 0
   stages.forEach((stage, i) => {
-    if (stage.when && Object.keys(stage.when).length > 0 && holds(stage.when)) found = i
+    if (whensOf(stage).some(holds)) found = i
   })
   // What was declared wins, except about a merge, which is a fact
-  if (facts.isMerged && stages[found].when?.merged) return found
+  if (facts.isMerged && isMergeStage(stages[found])) return found
   const wanted = findStage(stages, declared)
-  return wanted >= 0 && !stages[wanted].when?.merged ? wanted : found
+  return wanted >= 0 && !isMergeStage(stages[wanted]) ? wanted : found
 }
 
 export function parseDeclared(text) {
@@ -471,6 +476,17 @@ export function agentsOn(root, roots, agents, places, declared = '') {
   return (live.length > 0 ? live : latest)
     .map((agent) => [agentName(agent), STATUS_WORD[agent.status]].filter(Boolean).join(' '))
     .join(', ')
+}
+
+// The names an "agent" condition can match on a worktree: those at work there. With
+// none, the last to finish counts until something changes: a review that is over
+// still holds for what it read, and no longer once that was edited.
+export function agentNamesOn(root, roots, agents, places, lastWork) {
+  const here = agents.filter((agent) => (places.get(agent.id) ?? worktreeAt(agent.cwd, roots)) === root)
+  const live = here.filter(isLive)
+  const last = [...here].sort((a, b) => b.startTime - a.startTime)[0]
+  const isValid = last?.status === 'completed' && (lastWork === null || lastWork <= last.startTime)
+  return (live.length > 0 ? live : isValid ? [last] : []).flatMap((agent) => [agent.type, agent.name].filter(Boolean))
 }
 
 export function bar(index, count, width = 10) {
