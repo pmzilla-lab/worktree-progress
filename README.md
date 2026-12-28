@@ -110,7 +110,7 @@ The mod reads the board with your own `gh`, every 3 minutes while the pane is op
 
 ## Which repository it shows
 
-The one the session is in. When the session moves out of it, the pane keeps showing it. When the session is in no repository from the start, the pane shows the only one just below its directory, or, among several, the only one with a `.worktree-progress.json`. It doesn't search below your home directory.
+The one the session was started in, wherever its commands `cd` to since. When it was started in no repository, the one it is in now, else the last one shown, else the only one just below the directory it was started in, or, among several, the only one with a `.worktree-progress.json`. It doesn't search below your home directory.
 
 ## Without a base branch
 

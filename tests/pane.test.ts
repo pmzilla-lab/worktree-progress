@@ -25,6 +25,7 @@ test('the pane shows the subject, refreshes while open and rests once closed', a
   let isOffline = false
   on('session.start', () => ({ cwd: '/r' }))
   on('session.cwd', () => ({ value: '/r' }))
+  on('session.root', () => ({ value: '/r' }))
   on('session.surfaces', () => ({ value: ['terminal'] }))
   on('command.register', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -123,6 +124,7 @@ test('with no base branch, worktrees and agents still show, and nothing is merge
   ].join('\0\0') + '\0\0'
   const argvs: string[] = []
   on('session.cwd', () => ({ value: '/r' }))
+  on('session.root', () => ({ value: '/r' }))
   on('session.surfaces', () => ({ value: [] }))
   on('agent.list', () => ({ value: [{ id: '1', type: 'coder', status: 'running', cwd: '/wt/cart', startTime: 1, description: '' }] }))
   on('session.messages', () => ({ value: [] }))
@@ -154,9 +156,12 @@ test('out of a repository, the pane finds the one just below, keeps it, and says
   mock.clock(on)
   mock.env(on, { HOME: '/home/me' })
   let cwd = '/home/me'
+  let root = '/home/me'
   let below = ['/w/app', '/w/app-copy']
+  let gone = false
   const finds: string[] = []
   on('session.cwd', () => ({ value: cwd }))
+  on('session.root', () => ({ value: root }))
   on('session.surfaces', () => ({ value: [] }))
   on('agent.list', () => ({ value: [] }))
   on('session.messages', () => ({ value: [] }))
@@ -171,6 +176,11 @@ test('out of a repository, the pane finds the one just below, keeps it, and says
     const at = e.argv[5]
     const args = e.argv.slice(6).join(' ')
     if (args.startsWith('worktree list')) {
+      // Fails once, as a removed directory would
+      if (gone && at === '/w/app') {
+        gone = false
+        return answer('', 128)
+      }
       if (at === '/w/app' || at === '/w/app-copy') return answer('worktree /w/app\0HEAD a\0branch refs/heads/main\0\0worktree /w/app-copy\0HEAD b\0branch refs/heads/feat/cart\0\0')
       if (at === '/w/zoo') return answer('worktree /w/zoo\0HEAD a\0branch refs/heads/main\0\0')
       return answer('', 128)
@@ -184,7 +194,19 @@ test('out of a repository, the pane finds the one just below, keeps it, and says
   expect(await show()).toMatch(/No git repository in \/home\/me /)
   expect(finds).toHaveLength(0)
 
+  // Started in a repository, then moved out of any: right from the first read
+  root = '/w/app'
+  cwd = '/notes'
+  expect(await show()).toMatch(/\ncart +In progress/)
+  // Moved into another repository: still the one it was started in
+  cwd = '/w/zoo'
+  expect(await show()).toMatch(/\ncart +In progress/)
+  expect(finds).toHaveLength(0)
+
+  // Started just above, and the one shown before no longer answers
+  root = '/w'
   cwd = '/w'
+  gone = true
   // Two worktrees of one repository are one repository; a set one wins over others
   below = ['/w/zoo', '/w/app', '/w/app-copy']
   expect(await show()).toMatch(/\ncart +In progress/)

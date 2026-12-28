@@ -265,20 +265,33 @@ async function findPlaces($, agents, roots, subjects, home) {
   return places
 }
 
-// The worktrees of the repository to show: the one the session is in, else the one
-// shown before, else the only one just below the session's directory.
+// The directory the session was started in. Unlike the current one, a `cd` in a
+// command doesn't move it, and reloading the plugins doesn't lose it.
+async function startOf($, cwd) {
+  try {
+    return (await $.session.root()) || cwd
+  } catch {
+    return cwd
+  }
+}
+
+// The worktrees of the repository to show: the one the session was started in, else
+// the one it is in, else the one shown before, else the only one just below.
 async function findRepo($, cwd, home) {
+  const start = await startOf($, cwd)
   const listOf = async (path) => {
     const list = await git($, path, ['worktree', 'list', '--porcelain', '-z'])
     const worktrees = list === null ? [] : parseWorktrees(list)
     return worktrees.length > 0 ? { path, worktrees } : null
   }
-  const known = (await listOf(cwd)) ?? (lastRoot && (await listOf(lastRoot)))
-  if (known) return known
-  const none = { problem: `No git repository in ${cwd} or just below it, or git is older than 2.36.` }
+  for (const path of new Set([start, cwd, lastRoot])) {
+    const known = path && (await listOf(path))
+    if (known) return known
+  }
+  const none = { problem: `No git repository in ${start} or just below it, or git is older than 2.36.` }
   // Looking through a home directory is slow, and macOS asks for permissions
-  if (cwd === home || cwd === '/') return none
-  const ran = await $.process.run(['find', cwd, '-mindepth', '2', '-maxdepth', '2', '-name', '.git'], { timeoutMs: 5_000 }).catch(() => null)
+  if (start === home || start === '/') return none
+  const ran = await $.process.run(['find', start, '-mindepth', '2', '-maxdepth', '2', '-name', '.git'], { timeoutMs: 5_000 }).catch(() => null)
   const repos = new Map()
   for (const path of names(ran?.stdout).sort().slice(0, REPOS_TRIED)) {
     const found = await listOf(path.slice(0, -'/.git'.length))
@@ -292,7 +305,7 @@ async function findRepo($, cwd, home) {
   for (const root of roots) if ((await readIfThere($, `${root}/${CONFIG}`)) !== null) set.push(root)
   return set.length === 1
     ? repos.get(set[0])
-    : { problem: `Several git repositories below ${cwd}. Move to one, or put ${CONFIG} in only one of them.` }
+    : { problem: `Several git repositories below ${start}. Move to one, or put ${CONFIG} in only one of them.` }
 }
 
 async function readAll($) {
