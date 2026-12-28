@@ -60,7 +60,7 @@ test('where a branch starts: its creation, its last rebase or move, never one of
 })
 
 test('a missing base gives a setting to copy', () => {
-  expect(baseProblem(null, 'trunk', '/r/c.json')).toMatch(/^Base branch not found.*In \/r\/c\.json.*\{ "base": "trunk" \}$/)
+  expect(baseProblem(null, 'trunk', '/r/c.json')).toMatch(/^Base branch not found.*In \/r\/c\.json.*\{ "base": "trunk" \}, or to "HEAD"/)
   expect(baseProblem('main', null, '/r/c.json')).toMatch(/^Base branch "main" not found.*"your-branch"/)
 })
 

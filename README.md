@@ -38,7 +38,7 @@ Without any setting, the stages are `To do`, `In progress`, `Tasks done` and `Me
 
 | Key | What it is | Default |
 | :- | :- | :- |
-| `base` | The branch subjects merge into | The remote's default branch, else `main`, else `master` |
+| `base` | The branch subjects merge into. `"HEAD"` is the one the main checkout is on, for a base whose name changes, such as `version-12` then `version-13` | The remote's default branch, else `main`, else `master` |
 | `tasks` | Where the Markdown checklists are. `*` stands for one directory level, `**` for any. At most three of each in a path, for `*` per level | `tasks.md`, `TODO.md`, `openspec/changes/*/tasks.md`, `specs/*/tasks.md` |
 | `quietAfterHours` | After how long without a commit or an edit a subject shows `quiet 5 h` | `3` |
 | `release` | The GitHub milestone to show on top | None |

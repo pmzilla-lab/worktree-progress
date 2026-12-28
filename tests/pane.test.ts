@@ -216,3 +216,34 @@ test('out of a repository, the pane finds the one just below, keeps it, and says
   expect(await show()).toMatch(/\ncart +In progress/)
   expect(finds).toHaveLength(1)
 })
+
+test('the base "HEAD" follows the main checkout from one branch to the next', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HOME: '/home/me' })
+  let branch = 'branch refs/heads/version-1'
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.root', () => ({ value: '/r' }))
+  on('session.surfaces', () => ({ value: [] }))
+  on('agent.list', () => ({ value: [] }))
+  on('session.messages', () => ({ value: [] }))
+  on('fs.stat', () => ({ deny: 'ENOENT' }))
+  on('fs.read', ($, e) => (e.path === '/r/.worktree-progress.json' ? { value: '{"base":"HEAD"}' } : { deny: 'ENOENT' }))
+  on('process.run', ($, e) => {
+    const args = e.argv.slice(6).join(' ')
+    const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
+    if (args.startsWith('worktree list')) return answer(`worktree /r\0HEAD a\0${branch}\0\0worktree /wt/cart\0HEAD b\0branch refs/heads/feat/cart\0\0`)
+    if (args.startsWith('symbolic-ref')) return answer('', 1)
+    if (args.startsWith('rev-parse')) return answer('a', args.includes('refs/heads/version-') ? 0 : 1)
+    // Ahead of the first version, in the second
+    if (args.startsWith('rev-list')) return answer(args.endsWith('version-1') ? '1\n' : '0\n')
+    if (args.startsWith('reflog')) return answer('bbb x@{5} commit: work\naaa x@{5} branch: Created from version-1')
+    return answer('')
+  })
+  const show = async () => (await $.command.run({ command: 'worktree-progress', args: 'text' })).text
+
+  expect(await show()).toMatch(/^\nSubject.*\ncart +In progress/)
+  branch = 'branch refs/heads/version-2'
+  expect(await show()).toMatch(/\ncart +Merged/)
+  branch = 'detached'
+  expect(await show()).toMatch(/^Base branch "HEAD" not found/)
+})

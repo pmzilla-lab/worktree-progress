@@ -61,8 +61,11 @@ async function readConfig($, mainRoot, home) {
   return { config: DEFAULTS, path: places[0], problem: null }
 }
 
-// The base branch, here and on the remote: a merge on either side counts.
-async function findBases($, root, wanted) {
+// The base branch, here and on the remote: a merge on either side counts. "HEAD"
+// follows the main checkout, for a base whose name changes.
+async function findBases($, root, setting, mainBranch) {
+  if (setting === 'HEAD' && !mainBranch) return null
+  const wanted = setting === 'HEAD' ? mainBranch : setting
   const head = await git($, root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
   const names = wanted ? [wanted] : [head?.trim().replace(/^origin\//, ''), 'main', 'master'].filter(Boolean)
   for (const name of names) {
@@ -323,8 +326,8 @@ async function readAll($) {
     const { config, path: configPath, problem: configProblem } = await readConfig($, lastRoot, home)
     await followRelease($, config.release, config.board?.done ? BOARD_MS : RELEASE_MS)
     await followBoard($, config.board)
-    const bases = await findBases($, root, config.base)
     const main = worktrees.find((worktree) => worktree.isMain)
+    const bases = await findBases($, root, config.base, main?.branch)
     const problem = [configProblem, bases ? null : baseProblem(config.base, main?.branch, configPath)].filter(Boolean).join(' ') || null
     const subjects = worktrees.filter((worktree) => !bases || worktree.branch !== bases.name)
     const rows = []

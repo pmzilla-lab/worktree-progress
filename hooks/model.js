@@ -203,7 +203,7 @@ export function branchStart(reflog) {
 // the branch the settings name, `example` the one the main checkout is on.
 export function baseProblem(wanted, example, config) {
   const name = JSON.stringify(clean(example ?? 'your-branch', 80))
-  return `Base branch${wanted ? ` "${clean(wanted, 80)}"` : ''} not found: what is merged isn't known. In ${config}, set "base" to the branch your work merges into, for example: { "base": ${name} }`
+  return `Base branch${wanted ? ` "${clean(wanted, 80)}"` : ''} not found: what is merged isn't known. In ${config}, set "base" to the branch your work merges into, for example: { "base": ${name} }, or to "HEAD" to follow the main checkout's branch`
 }
 
 // When the branch was last created or committed to, in seconds. Rebasing or
