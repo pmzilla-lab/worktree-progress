@@ -52,8 +52,10 @@ async function readIfThere($, path) {
   }
 }
 
+const personalConfig = (home) => `${home}/.claude/${NAME}.json`
+
 async function readConfig($, mainRoot, home) {
-  const places = [`${mainRoot}/${CONFIG}`, ...(home ? [`${home}/.claude/${NAME}.json`] : [])]
+  const places = [`${mainRoot}/${CONFIG}`, ...(home ? [personalConfig(home)] : [])]
   for (const path of places) {
     const text = await readIfThere($, path)
     if (text === null) continue
@@ -394,6 +396,24 @@ async function refreshAll($) {
   }
 }
 
+// Opens the pane with the session when the person's own settings say so. Those of a
+// repository don't count here: a clone must not open anything by itself. Nobody asked
+// at this moment, so it takes neither the keyboard nor Escape.
+async function openAtStart($) {
+  try {
+    const home = await $.env.get('HOME')
+    const text = home ? await readIfThere($, personalConfig(home)) : null
+    if (text === null || !parseConfig(text).config.openAtStart) return
+    // Still there after the plugins were reloaded
+    if ((await $.ui.panes()).some((pane) => pane.id === NAME)) return
+    await $.ui.open({ id: NAME, title: 'Worktrees', columns: 90 })
+    await refresh($)
+    $.ui.invalidate('ui.render')
+  } catch {
+    // The command still opens it
+  }
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     $.clock.every(REFRESH_MS, async () => {
@@ -408,7 +428,10 @@ export function register(on) {
       argumentHint: '[text]',
       immediate: true,
     })
-    return next(e)
+    const started = await next(e)
+    // Not waited for: the session starts at once. Without a terminal, nothing opens
+    if (e.isInteractive) openAtStart($)
+    return started
   })
 
   on('command.run', { command: NAME }, async ($, e) => {

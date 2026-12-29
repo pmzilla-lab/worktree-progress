@@ -72,6 +72,10 @@ export function parseConfig(text) {
       if (!(typeof raw.quietAfterHours === 'number' && raw.quietAfterHours > 0)) throw new Error('"quietAfterHours" must be a number above 0')
       config.quietAfterHours = raw.quietAfterHours
     }
+    if (raw.openAtStart !== undefined) {
+      if (typeof raw.openAtStart !== 'boolean') throw new Error('"openAtStart" must be true or false')
+      config.openAtStart = raw.openAtStart
+    }
     if (raw.release !== undefined) {
       const { repo, milestone } = raw.release ?? {}
       if (!isText(repo) || !/^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(repo)) throw new Error('"release" needs a "repo" such as "owner/name"')

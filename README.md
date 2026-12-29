@@ -41,6 +41,7 @@ Without any setting, the stages are `To do`, `In progress`, `Tasks done` and `Me
 | `base` | The branch subjects merge into. `"HEAD"` is the one the main checkout is on, for a base whose name changes, such as `version-12` then `version-13` | The remote's default branch, else `main`, else `master` |
 | `tasks` | Where the Markdown checklists are. `*` stands for one directory level, `**` for any. At most three of each in a path, for `*` per level | `tasks.md`, `TODO.md`, `openspec/changes/*/tasks.md`, `specs/*/tasks.md` |
 | `quietAfterHours` | After how long without a commit or an edit a subject shows `quiet 5 h` | `3` |
+| `openAtStart` | `true` opens the pane when a session starts. Only read from `~/.claude/worktree-progress.json`. See [below](#open-it-with-the-session) | `false` |
 | `release` | The GitHub milestone to show on top | None |
 | `board` | The GitHub project board, and the statuses that mean it is your turn or it is done | None |
 | `stages` | At least two, in order. A subject is at the furthest one whose `when` holds | See above |
@@ -64,6 +65,18 @@ A list of these objects means that one of them is enough. For a review that star
 A stage with no `when`, such as `Ready` in the example, is only reached by declaring it (see below).
 
 The tasks counted are those of the checklist in a directory named after the branch, such as `openspec/changes/login/tasks.md` for `feat/login`. Without one, they are those of every checklist the branch changed.
+
+## Open it with the session
+
+In `~/.claude/worktree-progress.json`, your own settings:
+
+```json
+{ "openAtStart": true }
+```
+
+The pane then opens in every session you start in a terminal, without taking the keyboard, and Esc leaves it open. It applies in repositories that have their own `.worktree-progress.json` too, and is ignored in that file: a repository you clone can't open the pane.
+
+A pane that opens by itself needs a terminal at least 144 columns wide, or 110 if you have opened it with the command before and haven't closed it since. In a narrower one it waits until you widen the terminal or type `/worktree-progress`.
 
 ## Show the release
 

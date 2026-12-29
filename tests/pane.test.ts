@@ -302,3 +302,57 @@ test('the refresh button reads the board and the release at once, one read at a 
   expect(calls).toEqual({ git: before.git + 1, board: before.board + 1, release: before.release + 1 })
   expect(await label(/↻ Refresh$/)).toBeDefined()
 })
+
+test('the pane opens with the session only when the personal settings say so', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HOME: '/home/me' })
+  const files: Record<string, string> = {}
+  let opened: any[] = []
+  let panes: any[] = []
+  let isRefused = false
+  on('session.start', () => ({ cwd: '/r' }))
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.root', () => ({ value: '/r' }))
+  on('command.register', () => ({ value: undefined }))
+  on('agent.list', () => ({ value: [] }))
+  on('ui.panes', () => ({ value: panes }))
+  on('ui.open', ($, e) => {
+    opened.push(e)
+    return isRefused ? { deny: 'held' } : { value: { isPlaced: true } }
+  })
+  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: '' } }))
+  const start = async (isInteractive = true) => {
+    opened = []
+    await $.session.start({ surface: isInteractive ? 'terminal' : null, isInteractive, cwd: '/r' })
+    // The start doesn't wait for the pane
+    for (let i = 0; i < 200; i += 1) await Promise.resolve()
+    return opened.length
+  }
+  const mine = '/home/me/.claude/worktree-progress.json'
+
+  expect(await start()).toBe(0)
+  // A repository can't ask for it
+  files['/r/.worktree-progress.json'] = '{"openAtStart":true}'
+  expect(await start()).toBe(0)
+  files[mine] = '{"openAtStart":false}'
+  expect(await start()).toBe(0)
+  files[mine] = '{"openAtStart":"yes"}'
+  expect(await start()).toBe(0)
+
+  // The repository's own settings don't turn it off either
+  files['/r/.worktree-progress.json'] = '{}'
+  files[mine] = '{"openAtStart":true}'
+  expect(await start()).toBe(1)
+  expect(opened[0].id).toBe('worktree-progress')
+  expect(opened[0].focus).toBeUndefined()
+  expect(opened[0].closeOnEscape).toBeUndefined()
+
+  // Nobody at a terminal, already open, or refused: the session starts all the same
+  expect(await start(false)).toBe(0)
+  panes = [{ id: 'worktree-progress' }]
+  expect(await start()).toBe(0)
+  panes = []
+  isRefused = true
+  expect(await start()).toBe(1)
+})
